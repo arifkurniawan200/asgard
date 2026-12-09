@@ -2,11 +2,13 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -42,6 +44,14 @@ func WithLoginRateLimits(ipLimit, identLimit int, window time.Duration) Option {
 	}
 }
 
+func WithHTTPClient(c *http.Client) Option {
+	return func(s *Service) {
+		if c != nil {
+			s.httpClient = c
+		}
+	}
+}
+
 type LoginRequest struct {
 	Identifier  string
 	Password    string
@@ -52,11 +62,13 @@ type LoginRequest struct {
 }
 
 type LoginResult struct {
-	RawSessionToken string
-	Session         domain.Session
-	User            domain.User
-	Groups          []string
-	RedirectTo      string
+	RawSessionToken   string
+	Session           domain.Session
+	User              domain.User
+	Groups            []string
+	RedirectTo        string
+	MFARequired       bool
+	MFAChallengeToken string
 }
 
 type VerifyRequest struct {
@@ -69,6 +81,7 @@ type VerifyRequest struct {
 	Accept          string
 	RequestedWith   string
 	RawSessionToken string
+	RawServiceToken string
 	RequestID       string
 }
 
@@ -81,13 +94,15 @@ type VerifyResult struct {
 }
 
 // Service encapsulates centralized authentication, server-side session cache management,
-// instant session revocation, audit recording, and Traefik ForwardAuth evaluation.
+// instant session revocation, audit recording, MFA/Step-Up, OIDC, Service Tokens, and Traefik ForwardAuth.
 type Service struct {
 	primary         port.PrimaryStore
 	cache           port.EphemeralStore
 	cfg             config.Config
 	logger          *slog.Logger
 	clock           port.Clock
+	secretBox       *SecretBox
+	httpClient      *http.Client
 	dummyHash       string
 	loginIPLimit    int
 	loginIdentLimit int
@@ -111,12 +126,22 @@ func NewService(
 	// Precompute dummy Argon2id hash to equalize login latency on unknown usernames.
 	dummyHash, _ := HashPassword("asgard-dummy-timing-equalizer-secret")
 
+	box, _, err := NewSecretBoxFromConfig(cfg)
+	if err != nil {
+		logger.Error("invalid ASGARD_ENCRYPTION_KEY, falling back to ephemeral dev key", "error", err)
+		fallbackCfg := cfg
+		fallbackCfg.EncryptionKey = ""
+		box, _, _ = NewSecretBoxFromConfig(fallbackCfg)
+	}
+
 	s := &Service{
 		primary:         primary,
 		cache:           cache,
 		cfg:             cfg,
 		logger:          logger,
 		clock:           clock,
+		secretBox:       box,
+		httpClient:      &http.Client{Timeout: 10 * time.Second},
 		dummyHash:       dummyHash,
 		loginIPLimit:    defaultLoginIPLimit,
 		loginIdentLimit: defaultLoginIdentLimit,
@@ -321,6 +346,59 @@ func (s *Service) Login(ctx context.Context, req LoginRequest) (LoginResult, err
 		return LoginResult{}, domain.ErrUnauthenticated
 	}
 
+	redirectTo := s.resolveSafeRedirect(ctx, req.RedirectURL)
+
+	if user.MFAEnabled {
+		chToken, chHash, err := GenerateSessionToken()
+		if err != nil {
+			return LoginResult{}, err
+		}
+		payload, err := json.Marshal(mfaChallengePayload{
+			UserID:     user.ID,
+			Email:      user.Email,
+			RedirectTo: redirectTo,
+		})
+		if err != nil {
+			return LoginResult{}, err
+		}
+		if err := s.cache.SetKV(ctx, "mfa:ch:"+chHash, payload, mfaChallengeTTL); err != nil {
+			return LoginResult{}, fmt.Errorf("%w: %v", domain.ErrUnavailable, err)
+		}
+		s.recordAudit(ctx, domain.AuditEvent{
+			EventType:   "LOGIN_MFA_CHALLENGE",
+			ActorUserID: &user.ID,
+			ActorEmail:  user.Email,
+			ClientIP:    ip,
+			UserAgent:   req.UserAgent,
+			TargetHost:  s.cfg.AuthHost,
+			TargetPath:  "/api/auth/login",
+			HTTPMethod:  "POST",
+			Decision:    domain.AuditInfo,
+			Reason:      "mfa_challenge_issued",
+			RequestID:   reqID,
+		})
+		return LoginResult{
+			User:              user,
+			RedirectTo:        redirectTo,
+			MFARequired:       true,
+			MFAChallengeToken: chToken,
+		}, nil
+	}
+
+	return s.issueSessionForUser(ctx, user, redirectTo, nil, ip, req.UserAgent, reqID, "LOGIN_SUCCESS", "authenticated")
+}
+
+func (s *Service) issueSessionForUser(
+	ctx context.Context,
+	user domain.User,
+	redirectTo string,
+	mfaVerifiedAt *time.Time,
+	clientIP string,
+	userAgent string,
+	reqID string,
+	auditEventType string,
+	auditReason string,
+) (LoginResult, error) {
 	groups, err := s.primary.ListUserGroups(ctx, user.ID)
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("%w: %v", domain.ErrUnavailable, err)
@@ -339,14 +417,15 @@ func (s *Service) Login(ctx context.Context, req LoginRequest) (LoginResult, err
 
 	now := s.clock.Now()
 	sess := domain.Session{
-		ID:         uuid.NewString(),
-		UserID:     user.ID,
-		TokenHash:  tokenHash,
-		IPAddress:  ip,
-		UserAgent:  req.UserAgent,
-		ExpiresAt:  now.Add(s.cfg.SessionTTL),
-		LastSeenAt: now,
-		CreatedAt:  now,
+		ID:            uuid.NewString(),
+		UserID:        user.ID,
+		TokenHash:     tokenHash,
+		IPAddress:     clientIP,
+		UserAgent:     userAgent,
+		MFAVerifiedAt: mfaVerifiedAt,
+		ExpiresAt:     now.Add(s.cfg.SessionTTL),
+		LastSeenAt:    now,
+		CreatedAt:     now,
 	}
 	if err := s.primary.CreateSession(ctx, sess); err != nil {
 		return LoginResult{}, fmt.Errorf("%w: %v", domain.ErrUnavailable, err)
@@ -359,35 +438,37 @@ func (s *Service) Login(ctx context.Context, req LoginRequest) (LoginResult, err
 	}
 
 	cs := domain.CachedSession{
-		SessionID:    sess.ID,
-		UserID:       user.ID,
-		Email:        user.Email,
-		Username:     user.Username,
-		DisplayName:  user.DisplayName,
-		IsActive:     user.IsActive,
-		IsSuperadmin: user.IsSuperadmin,
-		Groups:       groupNames,
-		GroupIDs:     groupIDs,
-		ExpiresAt:    sess.ExpiresAt,
+		SessionID:     sess.ID,
+		UserID:        user.ID,
+		Email:         user.Email,
+		Username:      user.Username,
+		DisplayName:   user.DisplayName,
+		IsActive:      user.IsActive,
+		IsSuperadmin:  user.IsSuperadmin,
+		MFAEnabled:    user.MFAEnabled,
+		MFAVerifiedAt: mfaVerifiedAt,
+		Groups:        groupNames,
+		GroupIDs:      groupIDs,
+		ExpiresAt:     sess.ExpiresAt,
 	}
 	cacheTTL := minDuration(s.cfg.CacheSessionTTL, s.cfg.SessionTTL)
 	if err := s.cache.SetCachedSession(ctx, tokenHash, cs, cacheTTL); err != nil {
 		s.logger.Warn("failed caching session on login", "session_id", sess.ID, "error", err)
 	}
 
-	redirectTo := s.resolveSafeRedirect(ctx, req.RedirectURL)
+	safeRedirect := s.resolveSafeRedirect(ctx, redirectTo)
 
 	s.recordAudit(ctx, domain.AuditEvent{
-		EventType:   "LOGIN_SUCCESS",
+		EventType:   auditEventType,
 		ActorUserID: &user.ID,
 		ActorEmail:  user.Email,
-		ClientIP:    ip,
-		UserAgent:   req.UserAgent,
+		ClientIP:    clientIP,
+		UserAgent:   userAgent,
 		TargetHost:  s.cfg.AuthHost,
 		TargetPath:  "/api/auth/login",
 		HTTPMethod:  "POST",
 		Decision:    domain.AuditInfo,
-		Reason:      "authenticated",
+		Reason:      auditReason,
 		RequestID:   reqID,
 	})
 
@@ -396,7 +477,7 @@ func (s *Service) Login(ctx context.Context, req LoginRequest) (LoginResult, err
 		Session:         sess,
 		User:            user,
 		Groups:          groupNames,
-		RedirectTo:      redirectTo,
+		RedirectTo:      safeRedirect,
 	}, nil
 }
 
@@ -470,16 +551,18 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawToken string) (*do
 	}
 
 	cs := domain.CachedSession{
-		SessionID:    swu.Session.ID,
-		UserID:       swu.User.ID,
-		Email:        swu.User.Email,
-		Username:     swu.User.Username,
-		DisplayName:  swu.User.DisplayName,
-		IsActive:     swu.User.IsActive,
-		IsSuperadmin: swu.User.IsSuperadmin,
-		Groups:       swu.Groups,
-		GroupIDs:     swu.GroupIDs,
-		ExpiresAt:    swu.Session.ExpiresAt,
+		SessionID:     swu.Session.ID,
+		UserID:        swu.User.ID,
+		Email:         swu.User.Email,
+		Username:      swu.User.Username,
+		DisplayName:   swu.User.DisplayName,
+		IsActive:      swu.User.IsActive,
+		IsSuperadmin:  swu.User.IsSuperadmin,
+		MFAEnabled:    swu.User.MFAEnabled,
+		MFAVerifiedAt: swu.Session.MFAVerifiedAt,
+		Groups:        swu.Groups,
+		GroupIDs:      swu.GroupIDs,
+		ExpiresAt:     swu.Session.ExpiresAt,
 	}
 	remaining := swu.Session.ExpiresAt.Sub(now)
 	cacheTTL := minDuration(s.cfg.CacheSessionTTL, remaining)
@@ -586,6 +669,10 @@ func (s *Service) VerifyForwardAuth(ctx context.Context, req VerifyRequest) Veri
 		}
 	}
 
+	if strings.TrimSpace(req.RawServiceToken) != "" {
+		return s.verifyServiceToken(ctx, req, bundle, host, method, start, reqID)
+	}
+
 	cs, err := s.AuthenticateSession(ctx, req.RawSessionToken)
 	if err != nil {
 		if errors.Is(err, domain.ErrUnavailable) {
@@ -625,11 +712,15 @@ func (s *Service) VerifyForwardAuth(ctx context.Context, req VerifyRequest) Veri
 		}
 	}
 
-	dec := policy.Evaluate(policy.Subject{
+	dec := policy.EvaluateWithContext(policy.Subject{
 		UserID:       cs.UserID,
 		GroupIDs:     cs.GroupIDs,
 		IsSuperadmin: cs.IsSuperadmin,
-	}, bundle, req.ForwardedURI, method)
+	}, bundle, req.ForwardedURI, method, policy.EvalContext{
+		ClientIP:      req.ClientIP,
+		Now:           s.clock.Now(),
+		MFAVerifiedAt: cs.MFAVerifiedAt,
+	})
 
 	if dec.Outcome == domain.DecisionAllow {
 		s.recordAudit(ctx, domain.AuditEvent{
@@ -658,6 +749,37 @@ func (s *Service) VerifyForwardAuth(ctx context.Context, req VerifyRequest) Veri
 				Groups:    strings.Join(cs.Groups, ","),
 				RequestID: reqID,
 			},
+		}
+	}
+
+	if dec.Outcome == domain.DecisionStepUpRequired {
+		s.recordAudit(ctx, domain.AuditEvent{
+			EventType:       "ACCESS_DENIED_STEP_UP_REQUIRED",
+			ActorUserID:     &cs.UserID,
+			ActorEmail:      cs.Email,
+			ClientIP:        req.ClientIP,
+			UserAgent:       req.UserAgent,
+			TargetHost:      host,
+			TargetPath:      req.ForwardedURI,
+			HTTPMethod:      method,
+			Decision:        domain.AuditDeny,
+			Reason:          dec.Reason,
+			MatchedPolicyID: dec.MatchedPolicyID,
+			RequestID:       reqID,
+			LatencyMS:       int(time.Since(start).Milliseconds()),
+		})
+		if IsBrowserRequest(req.Accept, req.RequestedWith) {
+			return VerifyResult{
+				StatusCode:       302,
+				RedirectLocation: s.buildStepUpRedirectURL(ctx, req),
+				Reason:           dec.Reason,
+				RequestID:        reqID,
+			}
+		}
+		return VerifyResult{
+			StatusCode: 403,
+			Reason:     dec.Reason,
+			RequestID:  reqID,
 		}
 	}
 
@@ -732,15 +854,23 @@ func (s *Service) resolveSafeRedirect(ctx context.Context, rawRD string) string 
 }
 
 func (s *Service) buildLoginRedirectURL(ctx context.Context, req VerifyRequest) string {
+	return s.buildAuthPathRedirectURL(ctx, req, "/login")
+}
+
+func (s *Service) buildStepUpRedirectURL(ctx context.Context, req VerifyRequest) string {
+	return s.buildAuthPathRedirectURL(ctx, req, "/mfa-step-up")
+}
+
+func (s *Service) buildAuthPathRedirectURL(ctx context.Context, req VerifyRequest, targetPath string) string {
 	loginScheme := "https"
 	if !s.cfg.CookieSecure && strings.EqualFold(req.ForwardedProto, "http") {
 		loginScheme = "http"
 	}
-	baseLogin := fmt.Sprintf("%s://%s/login", loginScheme, s.cfg.AuthHost)
+	baseURL := fmt.Sprintf("%s://%s%s", loginScheme, s.cfg.AuthHost, targetPath)
 
 	host := strings.TrimSpace(req.ForwardedHost)
 	if host == "" {
-		return baseLogin
+		return baseURL
 	}
 	proto := strings.ToLower(strings.TrimSpace(req.ForwardedProto))
 	if proto != "http" && proto != "https" {
@@ -756,9 +886,9 @@ func (s *Service) buildLoginRedirectURL(ctx context.Context, req VerifyRequest) 
 	candidateRD := fmt.Sprintf("%s://%s%s", proto, host, uri)
 	safeRD := s.resolveSafeRedirect(ctx, candidateRD)
 	if safeRD == DefaultPortalRedirect {
-		return baseLogin
+		return baseURL
 	}
-	return baseLogin + "?rd=" + url.QueryEscape(safeRD)
+	return baseURL + "?rd=" + url.QueryEscape(safeRD)
 }
 
 func (s *Service) recordAudit(ctx context.Context, ev domain.AuditEvent) {

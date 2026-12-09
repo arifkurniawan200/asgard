@@ -4,7 +4,36 @@ export interface AuthUser {
   username: string;
   display_name: string;
   is_superadmin: boolean;
+  mfa_enabled?: boolean;
+  mfa_verified_at?: string | null;
   groups: string[];
+}
+
+export interface LoginResponse {
+  user?: AuthUser;
+  redirect_to: string;
+  csrf_token?: string;
+  mfa_required?: boolean;
+  challenge_token?: string;
+}
+
+export interface PublicOIDCProvider {
+  id: string;
+  slug: string;
+  name: string;
+}
+
+export interface MFAStatus {
+  mfa_enabled: boolean;
+  mfa_enrolled_at?: string;
+  recovery_codes_remaining: number;
+}
+
+export interface TOTPEnrollment {
+  secret: string;
+  otpauth_uri: string;
+  issuer: string;
+  account: string;
 }
 
 export interface PortalApp {
@@ -18,6 +47,7 @@ export interface PortalApp {
   icon_url?: string;
   bypass_paths: string[];
   is_enabled: boolean;
+  requires_step_up?: boolean;
 }
 
 export interface PortalSession {
@@ -59,6 +89,13 @@ export interface ProtectedApp {
   updated_at: string;
 }
 
+export interface TimeWindow {
+  days: string[];
+  start: string;
+  end: string;
+  timezone: string;
+}
+
 export interface Policy {
   id: string;
   name: string;
@@ -70,6 +107,10 @@ export interface Policy {
   effect: "allow" | "deny";
   priority: number;
   is_enabled: boolean;
+  allowed_cidrs?: string[];
+  time_window?: TimeWindow | null;
+  expires_at?: string | null;
+  require_recent_mfa_seconds?: number;
   created_at: string;
   updated_at: string;
 }
@@ -79,10 +120,45 @@ export interface SimulationResult {
   host: string;
   path: string;
   method: string;
-  decision: "allow" | "deny";
+  client_ip?: string;
+  evaluated_at?: string;
+  decision: "allow" | "deny" | "step_up_required";
   reason: string;
   matched_policy_id?: string | null;
   matched_policy?: Policy | null;
+  required_mfa_max_age_seconds?: number;
+}
+
+export interface OIDCProvider {
+  id: string;
+  slug: string;
+  name: string;
+  issuer_url: string;
+  client_id: string;
+  has_client_secret: boolean;
+  scopes: string[];
+  group_claim: string;
+  group_mapping: Record<string, string>;
+  auto_provision: boolean;
+  is_enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ServiceToken {
+  id: string;
+  name: string;
+  description: string;
+  token_prefix: string;
+  allowed_app_ids: string[];
+  allowed_paths: string[];
+  allowed_methods: string[];
+  allowed_cidrs?: string[];
+  created_by_user_id: string;
+  expires_at: string;
+  revoked_at?: string | null;
+  last_used_at?: string | null;
+  created_at: string;
 }
 
 export interface AdminSession {
@@ -189,10 +265,27 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   login: (identifier: string, password: string, redirect_url: string) =>
-    request<{ user: AuthUser; redirect_to: string; csrf_token: string }>("/api/auth/login", {
+    request<LoginResponse>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify({ identifier, password, redirect_url }),
     }),
+
+  verifyMFALogin: (challenge_token: string, code: string) =>
+    request<LoginResponse>("/api/auth/mfa/verify", {
+      method: "POST",
+      body: JSON.stringify({ challenge_token, code }),
+    }),
+
+  verifyStepUpMFA: (code: string, redirect_url: string) =>
+    request<{ redirect_to: string; mfa_verified_at: string }>("/api/auth/mfa/step-up", {
+      method: "POST",
+      body: JSON.stringify({ code, redirect_url }),
+    }),
+
+  listPublicOIDCProviders: async () => {
+    const res = await request<{ providers: PublicOIDCProvider[] | null }>("/api/auth/oidc/providers");
+    return res.providers ?? [];
+  },
 
   logout: () => request<{ status: string }>("/api/auth/logout", { method: "POST" }),
 
@@ -215,6 +308,29 @@ export const api = {
     request<{ status: string }>("/api/portal/password", {
       method: "POST",
       body: JSON.stringify({ current_password, new_password }),
+    }),
+
+  getMFAStatus: () => request<MFAStatus>("/api/portal/mfa/status"),
+
+  beginTOTPEnrollment: () =>
+    request<TOTPEnrollment>("/api/portal/mfa/totp/begin", { method: "POST" }),
+
+  confirmTOTPEnrollment: (code: string) =>
+    request<{ mfa_enabled: boolean; recovery_codes: string[] }>("/api/portal/mfa/totp/confirm", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+
+  disableTOTP: (current_password: string, code: string) =>
+    request<{ mfa_enabled: boolean }>("/api/portal/mfa/totp/disable", {
+      method: "POST",
+      body: JSON.stringify({ current_password, code }),
+    }),
+
+  regenerateRecoveryCodes: (code: string) =>
+    request<{ recovery_codes: string[] }>("/api/portal/mfa/recovery-codes/regenerate", {
+      method: "POST",
+      body: JSON.stringify({ code }),
     }),
 
   // Admin Console
@@ -256,6 +372,11 @@ export const api = {
 
   revokeUserSessions: (id: string) =>
     request<{ status: string }>(`/api/admin/users/${encodeURIComponent(id)}/revoke-sessions`, {
+      method: "POST",
+    }),
+
+  adminResetUserMFA: (id: string) =>
+    request<{ status: string }>(`/api/admin/users/${encodeURIComponent(id)}/reset-mfa`, {
       method: "POST",
     }),
 
@@ -347,6 +468,10 @@ export const api = {
     effect: "allow" | "deny";
     priority: number;
     is_enabled: boolean;
+    allowed_cidrs?: string[];
+    time_window?: TimeWindow | null;
+    expires_at?: string | null;
+    require_recent_mfa_seconds?: number;
   }) =>
     request<{ policy: Policy }>("/api/admin/policies", {
       method: "POST",
@@ -365,6 +490,10 @@ export const api = {
       effect: "allow" | "deny";
       priority: number;
       is_enabled: boolean;
+      allowed_cidrs?: string[];
+      time_window?: TimeWindow | null;
+      expires_at?: string | null;
+      require_recent_mfa_seconds?: number;
     },
   ) =>
     request<{ policy: Policy }>(`/api/admin/policies/${encodeURIComponent(id)}`, {
@@ -375,11 +504,86 @@ export const api = {
   deletePolicy: (id: string) =>
     request<{ status: string }>(`/api/admin/policies/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
-  simulatePolicy: (payload: { user_id: string; host: string; path: string; method: string }) =>
+  simulatePolicy: (payload: {
+    user_id: string;
+    host: string;
+    path: string;
+    method: string;
+    client_ip?: string;
+    at_time?: string;
+    mfa_verified_ago_seconds?: number;
+  }) =>
     request<{ result: SimulationResult }>("/api/admin/policies/simulate", {
       method: "POST",
       body: JSON.stringify(payload),
     }).then((r) => r.result),
+
+  listOIDCProviders: async () => {
+    const res = await request<{ providers: OIDCProvider[] | null }>("/api/admin/oidc-providers");
+    return res.providers ?? [];
+  },
+
+  createOIDCProvider: (payload: {
+    slug: string;
+    name: string;
+    issuer_url: string;
+    client_id: string;
+    client_secret?: string;
+    scopes: string[];
+    group_claim: string;
+    group_mapping: Record<string, string>;
+    auto_provision: boolean;
+    is_enabled: boolean;
+  }) =>
+    request<{ provider: OIDCProvider }>("/api/admin/oidc-providers", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }).then((r) => r.provider),
+
+  updateOIDCProvider: (
+    id: string,
+    payload: {
+      slug: string;
+      name: string;
+      issuer_url: string;
+      client_id: string;
+      client_secret?: string;
+      scopes: string[];
+      group_claim: string;
+      group_mapping: Record<string, string>;
+      auto_provision: boolean;
+      is_enabled: boolean;
+    },
+  ) =>
+    request<{ provider: OIDCProvider }>(`/api/admin/oidc-providers/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }).then((r) => r.provider),
+
+  deleteOIDCProvider: (id: string) =>
+    request<{ status: string }>(`/api/admin/oidc-providers/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  listServiceTokens: async () => {
+    const res = await request<{ service_tokens: ServiceToken[] | null }>("/api/admin/service-tokens");
+    return res.service_tokens ?? [];
+  },
+
+  createServiceToken: (payload: {
+    name: string;
+    description: string;
+    allowed_app_ids: string[];
+    allowed_paths: string[];
+    allowed_methods: string[];
+    allowed_cidrs?: string[];
+    expires_at: string;
+  }) =>
+    request<{ service_token: ServiceToken; raw_token: string }>("/api/admin/service-tokens", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  revokeServiceToken: (id: string) =>
+    request<{ status: string }>(`/api/admin/service-tokens/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   listAdminSessions: async () => {
     const res = await request<{ sessions: AdminSession[] | null }>("/api/admin/sessions");

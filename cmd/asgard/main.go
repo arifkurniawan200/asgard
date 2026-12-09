@@ -44,6 +44,9 @@ func main() {
 		"public_addr", cfg.PublicAddr,
 		"internal_addr", cfg.InternalAddr,
 	)
+	if cfg.EncryptionKey == "" {
+		logger.Warn("ASGARD_ENCRYPTION_KEY not set; using deterministic development encryption key")
+	}
 
 	bootCtx, cancelBoot := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancelBoot()

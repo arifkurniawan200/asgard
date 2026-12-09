@@ -132,6 +132,19 @@ func TestLoadFromEnv_ValidationFailures(t *testing.T) {
 			},
 			wantErr: "must be distinct",
 		},
+		{
+			name:    "invalid encryption key",
+			mutate:  func(m map[string]string) { m["ASGARD_ENCRYPTION_KEY"] = "too-short" },
+			wantErr: "ASGARD_ENCRYPTION_KEY",
+		},
+		{
+			name: "missing encryption key in production",
+			mutate: func(m map[string]string) {
+				m["ASGARD_ENV"] = "production"
+				delete(m, "ASGARD_ENCRYPTION_KEY")
+			},
+			wantErr: "ASGARD_ENCRYPTION_KEY is required in production",
+		},
 	}
 
 	for _, tc := range cases {
@@ -146,5 +159,40 @@ func TestLoadFromEnv_ValidationFailures(t *testing.T) {
 				t.Fatalf("expected error containing %q, got %q", tc.wantErr, err.Error())
 			}
 		})
+	}
+}
+
+func TestLoadFromEnv_EncryptionKeyFormats(t *testing.T) {
+	hexKey := strings.Repeat("ab", 32)
+	env := baseValidEnv()
+	env["ASGARD_ENV"] = "production"
+	env["ASGARD_ENCRYPTION_KEY"] = hexKey
+
+	cfg, err := LoadFromEnv(mapLookup(env))
+	if err != nil {
+		t.Fatalf("expected valid 64-char hex encryption key, got: %v", err)
+	}
+	decoded, err := DecodeEncryptionKey(cfg.EncryptionKey)
+	if err != nil || len(decoded) != 32 {
+		t.Fatalf("expected 32 decoded bytes from hex key, len=%d err=%v", len(decoded), err)
+	}
+
+	// Base64 (32 zero bytes = 44 chars)
+	b64Key := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	env["ASGARD_ENCRYPTION_KEY"] = b64Key
+	cfg2, err := LoadFromEnv(mapLookup(env))
+	if err != nil {
+		t.Fatalf("expected valid base64 encryption key, got: %v", err)
+	}
+	decoded2, err := DecodeEncryptionKey(cfg2.EncryptionKey)
+	if err != nil || len(decoded2) != 32 {
+		t.Fatalf("expected 32 decoded bytes from base64 key, len=%d err=%v", len(decoded2), err)
+	}
+
+	// Development env allows empty ASGARD_ENCRYPTION_KEY
+	devEnv := baseValidEnv()
+	devEnv["ASGARD_ENV"] = "development"
+	if _, err := LoadFromEnv(mapLookup(devEnv)); err != nil {
+		t.Fatalf("expected empty ASGARD_ENCRYPTION_KEY allowed in development, got: %v", err)
 	}
 }

@@ -45,8 +45,33 @@ type PrimaryStore interface {
 	GetSessionByID(ctx context.Context, sessionID string) (domain.Session, error)
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (domain.SessionWithUser, error)
 	ListActiveSessions(ctx context.Context, userID string) ([]domain.Session, error)
+	UpdateSessionMFAVerifiedAt(ctx context.Context, sessionID string, verifiedAt time.Time) error
 	RevokeSession(ctx context.Context, sessionID string, revokedAt time.Time) error
 	RevokeAllUserSessions(ctx context.Context, userID string, revokedAt time.Time) ([]string, error)
+
+	// MFA Recovery Codes
+	ReplaceUserRecoveryCodes(ctx context.Context, userID string, codes []domain.RecoveryCode) error
+	ConsumeUserRecoveryCode(ctx context.Context, userID, codeHash string, usedAt time.Time) (bool, error)
+	CountUnusedRecoveryCodes(ctx context.Context, userID string) (int, error)
+	DeleteUserRecoveryCodes(ctx context.Context, userID string) error
+
+	// Upstream OIDC Providers & Identities
+	ListOIDCProviders(ctx context.Context) ([]domain.OIDCProvider, error)
+	GetOIDCProviderByID(ctx context.Context, id string) (domain.OIDCProvider, error)
+	GetOIDCProviderBySlug(ctx context.Context, slug string) (domain.OIDCProvider, error)
+	CreateOIDCProvider(ctx context.Context, p domain.OIDCProvider) error
+	UpdateOIDCProvider(ctx context.Context, p domain.OIDCProvider) error
+	DeleteOIDCProvider(ctx context.Context, id string) error
+	GetOIDCIdentity(ctx context.Context, providerID, subject string) (domain.OIDCIdentity, error)
+	UpsertOIDCIdentity(ctx context.Context, ident domain.OIDCIdentity) error
+
+	// Scoped Service Tokens
+	ListServiceTokens(ctx context.Context) ([]domain.ServiceToken, error)
+	GetServiceTokenByID(ctx context.Context, id string) (domain.ServiceToken, error)
+	GetServiceTokenByHash(ctx context.Context, tokenHash string) (domain.ServiceToken, error)
+	CreateServiceToken(ctx context.Context, tok domain.ServiceToken) error
+	RevokeServiceToken(ctx context.Context, id string, revokedAt time.Time) error
+	TouchServiceTokenLastUsed(ctx context.Context, id string, usedAt time.Time) error
 
 	// Audit Logs
 	InsertAuditEvent(ctx context.Context, ev domain.AuditEvent) error

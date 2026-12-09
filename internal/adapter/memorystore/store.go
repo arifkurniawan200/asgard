@@ -15,26 +15,34 @@ var _ port.PrimaryStore = (*Store)(nil)
 
 // Store is an in-memory PrimaryStore adapter for deterministic module & HTTP tests.
 type Store struct {
-	mu         sync.RWMutex
-	users      map[string]domain.User
-	groups     map[string]domain.Group
-	userGroups map[string]map[string]struct{}
-	apps       map[string]domain.ProtectedApp
-	policies   map[string]domain.Policy
-	sessions   map[string]domain.Session
-	audits     []domain.AuditEvent
+	mu             sync.RWMutex
+	users          map[string]domain.User
+	groups         map[string]domain.Group
+	userGroups     map[string]map[string]struct{}
+	apps           map[string]domain.ProtectedApp
+	policies       map[string]domain.Policy
+	sessions       map[string]domain.Session
+	recoveryCodes  map[string][]domain.RecoveryCode
+	oidcProviders  map[string]domain.OIDCProvider
+	oidcIdentities map[string]domain.OIDCIdentity
+	serviceTokens  map[string]domain.ServiceToken
+	audits         []domain.AuditEvent
 
 	ForceErr error
 }
 
 func New() *Store {
 	return &Store{
-		users:      make(map[string]domain.User),
-		groups:     make(map[string]domain.Group),
-		userGroups: make(map[string]map[string]struct{}),
-		apps:       make(map[string]domain.ProtectedApp),
-		policies:   make(map[string]domain.Policy),
-		sessions:   make(map[string]domain.Session),
+		users:          make(map[string]domain.User),
+		groups:         make(map[string]domain.Group),
+		userGroups:     make(map[string]map[string]struct{}),
+		apps:           make(map[string]domain.ProtectedApp),
+		policies:       make(map[string]domain.Policy),
+		sessions:       make(map[string]domain.Session),
+		recoveryCodes:  make(map[string][]domain.RecoveryCode),
+		oidcProviders:  make(map[string]domain.OIDCProvider),
+		oidcIdentities: make(map[string]domain.OIDCIdentity),
+		serviceTokens:  make(map[string]domain.ServiceToken),
 	}
 }
 
@@ -587,6 +595,20 @@ func clonePolicy(in domain.Policy) domain.Policy {
 	cp := in
 	if in.Methods != nil {
 		cp.Methods = append([]string(nil), in.Methods...)
+	}
+	if in.AllowedCIDRs != nil {
+		cp.AllowedCIDRs = append([]string(nil), in.AllowedCIDRs...)
+	}
+	if in.TimeWindow != nil {
+		tw := *in.TimeWindow
+		if in.TimeWindow.Days != nil {
+			tw.Days = append([]string(nil), in.TimeWindow.Days...)
+		}
+		cp.TimeWindow = &tw
+	}
+	if in.ExpiresAt != nil {
+		t := *in.ExpiresAt
+		cp.ExpiresAt = &t
 	}
 	return cp
 }

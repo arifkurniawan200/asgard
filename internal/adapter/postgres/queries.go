@@ -14,12 +14,14 @@ import (
 
 func (s *Store) GetUserByID(ctx context.Context, id string) (domain.User, error) {
 	const q = `
-SELECT id::text, email, username, display_name, password_hash, is_active, is_superadmin, last_login_at, created_at, updated_at
+SELECT id::text, email, username, display_name, password_hash, is_active, is_superadmin,
+       mfa_enabled, totp_secret_encrypted, mfa_enrolled_at, last_login_at, created_at, updated_at
 FROM users WHERE id = $1`
 	var u domain.User
 	err := s.pool.QueryRow(ctx, q, id).Scan(
 		&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.PasswordHash,
-		&u.IsActive, &u.IsSuperadmin, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt,
+		&u.IsActive, &u.IsSuperadmin, &u.MFAEnabled, &u.TOTPSecretEncrypted, &u.MFAEnrolledAt,
+		&u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt,
 	)
 	if err != nil {
 		return domain.User{}, mapPGError(err)
@@ -30,12 +32,14 @@ FROM users WHERE id = $1`
 func (s *Store) GetUserByEmailOrUsername(ctx context.Context, identifier string) (domain.User, error) {
 	norm := strings.ToLower(strings.TrimSpace(identifier))
 	const q = `
-SELECT id::text, email, username, display_name, password_hash, is_active, is_superadmin, last_login_at, created_at, updated_at
+SELECT id::text, email, username, display_name, password_hash, is_active, is_superadmin,
+       mfa_enabled, totp_secret_encrypted, mfa_enrolled_at, last_login_at, created_at, updated_at
 FROM users WHERE lower(email) = $1 OR lower(username) = $1 LIMIT 1`
 	var u domain.User
 	err := s.pool.QueryRow(ctx, q, norm).Scan(
 		&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.PasswordHash,
-		&u.IsActive, &u.IsSuperadmin, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt,
+		&u.IsActive, &u.IsSuperadmin, &u.MFAEnabled, &u.TOTPSecretEncrypted, &u.MFAEnrolledAt,
+		&u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt,
 	)
 	if err != nil {
 		return domain.User{}, mapPGError(err)
@@ -45,7 +49,8 @@ FROM users WHERE lower(email) = $1 OR lower(username) = $1 LIMIT 1`
 
 func (s *Store) ListUsers(ctx context.Context) ([]domain.User, error) {
 	const q = `
-SELECT id::text, email, username, display_name, password_hash, is_active, is_superadmin, last_login_at, created_at, updated_at
+SELECT id::text, email, username, display_name, password_hash, is_active, is_superadmin,
+       mfa_enabled, totp_secret_encrypted, mfa_enrolled_at, last_login_at, created_at, updated_at
 FROM users ORDER BY created_at DESC`
 	rows, err := s.pool.Query(ctx, q)
 	if err != nil {
@@ -58,7 +63,8 @@ FROM users ORDER BY created_at DESC`
 		var u domain.User
 		if err := rows.Scan(
 			&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.PasswordHash,
-			&u.IsActive, &u.IsSuperadmin, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt,
+			&u.IsActive, &u.IsSuperadmin, &u.MFAEnabled, &u.TOTPSecretEncrypted, &u.MFAEnrolledAt,
+			&u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt,
 		); err != nil {
 			return nil, mapPGError(err)
 		}
@@ -69,11 +75,12 @@ FROM users ORDER BY created_at DESC`
 
 func (s *Store) CreateUser(ctx context.Context, u domain.User) error {
 	const q = `
-INSERT INTO users (id, email, username, display_name, password_hash, is_active, is_superadmin, last_login_at, created_at, updated_at)
-VALUES ($1, lower($2), lower($3), $4, $5, $6, $7, $8, $9, $10)`
+INSERT INTO users (id, email, username, display_name, password_hash, is_active, is_superadmin, mfa_enabled, totp_secret_encrypted, mfa_enrolled_at, last_login_at, created_at, updated_at)
+VALUES ($1, lower($2), lower($3), $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`
 	_, err := s.pool.Exec(ctx, q,
 		u.ID, strings.TrimSpace(u.Email), strings.TrimSpace(u.Username), u.DisplayName,
-		u.PasswordHash, u.IsActive, u.IsSuperadmin, u.LastLoginAt, u.CreatedAt, u.UpdatedAt,
+		u.PasswordHash, u.IsActive, u.IsSuperadmin, u.MFAEnabled, u.TOTPSecretEncrypted, u.MFAEnrolledAt,
+		u.LastLoginAt, u.CreatedAt, u.UpdatedAt,
 	)
 	return mapPGError(err)
 }
@@ -82,11 +89,13 @@ func (s *Store) UpdateUser(ctx context.Context, u domain.User) error {
 	const q = `
 UPDATE users
 SET email = lower($2), username = lower($3), display_name = $4, password_hash = $5,
-    is_active = $6, is_superadmin = $7, last_login_at = $8, updated_at = $9
+    is_active = $6, is_superadmin = $7, mfa_enabled = $8, totp_secret_encrypted = $9, mfa_enrolled_at = $10,
+    last_login_at = $11, updated_at = $12
 WHERE id = $1`
 	tag, err := s.pool.Exec(ctx, q,
 		u.ID, strings.TrimSpace(u.Email), strings.TrimSpace(u.Username), u.DisplayName,
-		u.PasswordHash, u.IsActive, u.IsSuperadmin, u.LastLoginAt, u.UpdatedAt,
+		u.PasswordHash, u.IsActive, u.IsSuperadmin, u.MFAEnabled, u.TOTPSecretEncrypted, u.MFAEnrolledAt,
+		u.LastLoginAt, u.UpdatedAt,
 	)
 	if err != nil {
 		return mapPGError(err)
@@ -295,7 +304,8 @@ func (s *Store) DeleteApp(ctx context.Context, id string) error {
 
 func (s *Store) ListPolicies(ctx context.Context) ([]domain.Policy, error) {
 	const q = `
-SELECT id::text, name, app_id::text, subject_type, subject_id::text, path_pattern, methods, effect, priority, is_enabled, created_at, updated_at
+SELECT id::text, name, app_id::text, subject_type, subject_id::text, path_pattern, methods, effect, priority, is_enabled,
+       allowed_cidrs, time_window, expires_at, require_recent_mfa_seconds, created_at, updated_at
 FROM policies ORDER BY priority ASC, created_at ASC`
 	return s.queryPolicies(ctx, q)
 }
@@ -303,7 +313,8 @@ FROM policies ORDER BY priority ASC, created_at ASC`
 func (s *Store) ListActivePoliciesForHost(ctx context.Context, host string) ([]domain.Policy, error) {
 	norm := strings.ToLower(strings.TrimSpace(host))
 	const q = `
-SELECT p.id::text, p.name, p.app_id::text, p.subject_type, p.subject_id::text, p.path_pattern, p.methods, p.effect, p.priority, p.is_enabled, p.created_at, p.updated_at
+SELECT p.id::text, p.name, p.app_id::text, p.subject_type, p.subject_id::text, p.path_pattern, p.methods, p.effect, p.priority, p.is_enabled,
+       p.allowed_cidrs, p.time_window, p.expires_at, p.require_recent_mfa_seconds, p.created_at, p.updated_at
 FROM policies p
 LEFT JOIN apps a ON p.app_id = a.id
 WHERE p.is_enabled = TRUE
@@ -322,10 +333,12 @@ func (s *Store) queryPolicies(ctx context.Context, q string, args ...any) ([]dom
 	var out []domain.Policy
 	for rows.Next() {
 		var p domain.Policy
-		var methodsRaw []byte
+		var methodsRaw, cidrsRaw, twRaw []byte
 		if err := rows.Scan(
 			&p.ID, &p.Name, &p.AppID, &p.SubjectType, &p.SubjectID, &p.PathPattern,
-			&methodsRaw, &p.Effect, &p.Priority, &p.IsEnabled, &p.CreatedAt, &p.UpdatedAt,
+			&methodsRaw, &p.Effect, &p.Priority, &p.IsEnabled,
+			&cidrsRaw, &twRaw, &p.ExpiresAt, &p.RequireRecentMFASeconds,
+			&p.CreatedAt, &p.UpdatedAt,
 		); err != nil {
 			return nil, mapPGError(err)
 		}
@@ -333,6 +346,18 @@ func (s *Store) queryPolicies(ctx context.Context, q string, args ...any) ([]dom
 			if err := json.Unmarshal(methodsRaw, &p.Methods); err != nil {
 				return nil, fmt.Errorf("unmarshal methods: %w", err)
 			}
+		}
+		if len(cidrsRaw) > 0 {
+			if err := json.Unmarshal(cidrsRaw, &p.AllowedCIDRs); err != nil {
+				return nil, fmt.Errorf("unmarshal allowed_cidrs: %w", err)
+			}
+		}
+		if len(twRaw) > 0 && string(twRaw) != "null" {
+			var tw domain.TimeWindow
+			if err := json.Unmarshal(twRaw, &tw); err != nil {
+				return nil, fmt.Errorf("unmarshal time_window: %w", err)
+			}
+			p.TimeWindow = &tw
 		}
 		out = append(out, p)
 	}
@@ -344,12 +369,26 @@ func (s *Store) CreatePolicy(ctx context.Context, p domain.Policy) error {
 	if err != nil {
 		return err
 	}
+	cidrsRaw, err := json.Marshal(nonNilSlice(p.AllowedCIDRs))
+	if err != nil {
+		return err
+	}
+	var twArg any
+	if p.TimeWindow != nil {
+		twBytes, err := json.Marshal(p.TimeWindow)
+		if err != nil {
+			return err
+		}
+		twArg = twBytes
+	}
 	const q = `
-INSERT INTO policies (id, name, app_id, subject_type, subject_id, path_pattern, methods, effect, priority, is_enabled, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`
+INSERT INTO policies (id, name, app_id, subject_type, subject_id, path_pattern, methods, effect, priority, is_enabled, allowed_cidrs, time_window, expires_at, require_recent_mfa_seconds, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`
 	_, err = s.pool.Exec(ctx, q,
 		p.ID, p.Name, p.AppID, p.SubjectType, p.SubjectID, p.PathPattern,
-		methodsRaw, p.Effect, p.Priority, p.IsEnabled, p.CreatedAt, p.UpdatedAt,
+		methodsRaw, p.Effect, p.Priority, p.IsEnabled,
+		cidrsRaw, twArg, p.ExpiresAt, p.RequireRecentMFASeconds,
+		p.CreatedAt, p.UpdatedAt,
 	)
 	return mapPGError(err)
 }
@@ -359,14 +398,28 @@ func (s *Store) UpdatePolicy(ctx context.Context, p domain.Policy) error {
 	if err != nil {
 		return err
 	}
+	cidrsRaw, err := json.Marshal(nonNilSlice(p.AllowedCIDRs))
+	if err != nil {
+		return err
+	}
+	var twArg any
+	if p.TimeWindow != nil {
+		twBytes, err := json.Marshal(p.TimeWindow)
+		if err != nil {
+			return err
+		}
+		twArg = twBytes
+	}
 	const q = `
 UPDATE policies
 SET name = $2, app_id = $3, subject_type = $4, subject_id = $5, path_pattern = $6,
-    methods = $7, effect = $8, priority = $9, is_enabled = $10, updated_at = $11
+    methods = $7, effect = $8, priority = $9, is_enabled = $10,
+    allowed_cidrs = $11, time_window = $12, expires_at = $13, require_recent_mfa_seconds = $14, updated_at = $15
 WHERE id = $1`
 	tag, err := s.pool.Exec(ctx, q,
 		p.ID, p.Name, p.AppID, p.SubjectType, p.SubjectID, p.PathPattern,
-		methodsRaw, p.Effect, p.Priority, p.IsEnabled, p.UpdatedAt,
+		methodsRaw, p.Effect, p.Priority, p.IsEnabled,
+		cidrsRaw, twArg, p.ExpiresAt, p.RequireRecentMFASeconds, p.UpdatedAt,
 	)
 	if err != nil {
 		return mapPGError(err)
@@ -390,11 +443,11 @@ func (s *Store) DeletePolicy(ctx context.Context, id string) error {
 
 func (s *Store) CreateSession(ctx context.Context, sess domain.Session) error {
 	const q = `
-INSERT INTO sessions (id, user_id, token_hash, ip_address, user_agent, expires_at, revoked_at, last_seen_at, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`
+INSERT INTO sessions (id, user_id, token_hash, ip_address, user_agent, mfa_verified_at, expires_at, revoked_at, last_seen_at, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`
 	_, err := s.pool.Exec(ctx, q,
 		sess.ID, sess.UserID, sess.TokenHash, sess.IPAddress, sess.UserAgent,
-		sess.ExpiresAt, sess.RevokedAt, sess.LastSeenAt, sess.CreatedAt,
+		sess.MFAVerifiedAt, sess.ExpiresAt, sess.RevokedAt, sess.LastSeenAt, sess.CreatedAt,
 	)
 	return mapPGError(err)
 }
@@ -402,18 +455,20 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`
 func (s *Store) GetSessionByTokenHash(ctx context.Context, tokenHash string) (domain.SessionWithUser, error) {
 	const q = `
 SELECT
-	s.id::text, s.user_id::text, s.token_hash, s.ip_address, s.user_agent, s.expires_at, s.revoked_at, s.last_seen_at, s.created_at,
-	u.id::text, u.email, u.username, u.display_name, u.password_hash, u.is_active, u.is_superadmin, u.last_login_at, u.created_at, u.updated_at
+	s.id::text, s.user_id::text, s.token_hash, s.ip_address, s.user_agent, s.mfa_verified_at, s.expires_at, s.revoked_at, s.last_seen_at, s.created_at,
+	u.id::text, u.email, u.username, u.display_name, u.password_hash, u.is_active, u.is_superadmin,
+	u.mfa_enabled, u.totp_secret_encrypted, u.mfa_enrolled_at, u.last_login_at, u.created_at, u.updated_at
 FROM sessions s
 JOIN users u ON u.id = s.user_id
 WHERE s.token_hash = $1`
 	var res domain.SessionWithUser
 	err := s.pool.QueryRow(ctx, q, tokenHash).Scan(
 		&res.Session.ID, &res.Session.UserID, &res.Session.TokenHash, &res.Session.IPAddress,
-		&res.Session.UserAgent, &res.Session.ExpiresAt, &res.Session.RevokedAt,
+		&res.Session.UserAgent, &res.Session.MFAVerifiedAt, &res.Session.ExpiresAt, &res.Session.RevokedAt,
 		&res.Session.LastSeenAt, &res.Session.CreatedAt,
 		&res.User.ID, &res.User.Email, &res.User.Username, &res.User.DisplayName,
 		&res.User.PasswordHash, &res.User.IsActive, &res.User.IsSuperadmin,
+		&res.User.MFAEnabled, &res.User.TOTPSecretEncrypted, &res.User.MFAEnrolledAt,
 		&res.User.LastLoginAt, &res.User.CreatedAt, &res.User.UpdatedAt,
 	)
 	if err != nil {
@@ -435,12 +490,12 @@ WHERE s.token_hash = $1`
 
 func (s *Store) GetSessionByID(ctx context.Context, sessionID string) (domain.Session, error) {
 	const q = `
-SELECT id::text, user_id::text, token_hash, ip_address, user_agent, expires_at, revoked_at, last_seen_at, created_at
+SELECT id::text, user_id::text, token_hash, ip_address, user_agent, mfa_verified_at, expires_at, revoked_at, last_seen_at, created_at
 FROM sessions WHERE id = $1`
 	var sess domain.Session
 	err := s.pool.QueryRow(ctx, q, sessionID).Scan(
 		&sess.ID, &sess.UserID, &sess.TokenHash, &sess.IPAddress, &sess.UserAgent,
-		&sess.ExpiresAt, &sess.RevokedAt, &sess.LastSeenAt, &sess.CreatedAt,
+		&sess.MFAVerifiedAt, &sess.ExpiresAt, &sess.RevokedAt, &sess.LastSeenAt, &sess.CreatedAt,
 	)
 	if err != nil {
 		return domain.Session{}, mapPGError(err)
@@ -453,12 +508,12 @@ func (s *Store) ListActiveSessions(ctx context.Context, userID string) ([]domain
 	var err error
 	if strings.TrimSpace(userID) == "" {
 		rows, err = s.pool.Query(ctx, `
-SELECT id::text, user_id::text, token_hash, ip_address, user_agent, expires_at, revoked_at, last_seen_at, created_at
+SELECT id::text, user_id::text, token_hash, ip_address, user_agent, mfa_verified_at, expires_at, revoked_at, last_seen_at, created_at
 FROM sessions WHERE revoked_at IS NULL AND expires_at > NOW()
 ORDER BY created_at DESC`)
 	} else {
 		rows, err = s.pool.Query(ctx, `
-SELECT id::text, user_id::text, token_hash, ip_address, user_agent, expires_at, revoked_at, last_seen_at, created_at
+SELECT id::text, user_id::text, token_hash, ip_address, user_agent, mfa_verified_at, expires_at, revoked_at, last_seen_at, created_at
 FROM sessions WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > NOW()
 ORDER BY created_at DESC`, userID)
 	}
@@ -472,7 +527,7 @@ ORDER BY created_at DESC`, userID)
 		var sess domain.Session
 		if err := rows.Scan(
 			&sess.ID, &sess.UserID, &sess.TokenHash, &sess.IPAddress, &sess.UserAgent,
-			&sess.ExpiresAt, &sess.RevokedAt, &sess.LastSeenAt, &sess.CreatedAt,
+			&sess.MFAVerifiedAt, &sess.ExpiresAt, &sess.RevokedAt, &sess.LastSeenAt, &sess.CreatedAt,
 		); err != nil {
 			return nil, mapPGError(err)
 		}

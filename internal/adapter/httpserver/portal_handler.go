@@ -16,16 +16,17 @@ import (
 )
 
 type portalAppDTO struct {
-	ID          string   `json:"id"`
-	Slug        string   `json:"slug"`
-	Name        string   `json:"name"`
-	Host        string   `json:"host"`
-	LaunchURL   string   `json:"launch_url"`
-	Description string   `json:"description"`
-	Category    string   `json:"category"`
-	IconURL     string   `json:"icon_url,omitempty"`
-	BypassPaths []string `json:"bypass_paths"`
-	IsEnabled   bool     `json:"is_enabled"`
+	ID             string   `json:"id"`
+	Slug           string   `json:"slug"`
+	Name           string   `json:"name"`
+	Host           string   `json:"host"`
+	LaunchURL      string   `json:"launch_url"`
+	Description    string   `json:"description"`
+	Category       string   `json:"category"`
+	IconURL        string   `json:"icon_url,omitempty"`
+	BypassPaths    []string `json:"bypass_paths"`
+	IsEnabled      bool     `json:"is_enabled"`
+	RequiresStepUp bool     `json:"requires_step_up"`
 }
 
 type portalSessionDTO struct {
@@ -108,7 +109,7 @@ func handlePortalApps(deps PublicDeps) http.HandlerFunc {
 			return
 		}
 		cs, _ := SessionFromContext(r.Context())
-		apps, err := deps.AdminService.ListPortalApps(r.Context(), cs)
+		apps, err := deps.AdminService.ListPortalAppsWithContext(r.Context(), cs, extractClientIP(r))
 		if err != nil {
 			writeDomainError(w, err)
 			return
@@ -124,16 +125,17 @@ func handlePortalApps(deps PublicDeps) http.HandlerFunc {
 				iconURL = fmt.Sprintf("/api/portal/apps/%s/icon", a.ID)
 			}
 			out = append(out, portalAppDTO{
-				ID:          a.ID,
-				Slug:        a.Slug,
-				Name:        a.Name,
-				Host:        a.Host,
-				LaunchURL:   fmt.Sprintf("%s://%s", scheme, a.Host),
-				Description: a.Description,
-				Category:    a.Category,
-				IconURL:     iconURL,
-				BypassPaths: a.BypassPaths,
-				IsEnabled:   a.IsEnabled,
+				ID:             a.ID,
+				Slug:           a.Slug,
+				Name:           a.Name,
+				Host:           a.Host,
+				LaunchURL:      fmt.Sprintf("%s://%s", scheme, a.Host),
+				Description:    a.Description,
+				Category:       a.Category,
+				IconURL:        iconURL,
+				BypassPaths:    a.BypassPaths,
+				IsEnabled:      a.IsEnabled,
+				RequiresStepUp: a.RequiresStepUp,
 			})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"apps": out})

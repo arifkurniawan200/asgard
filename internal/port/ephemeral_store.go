@@ -27,4 +27,10 @@ type EphemeralStore interface {
 
 	// Fixed-window rate limiter (login brute-force protection)
 	AllowRate(ctx context.Context, key string, limit int, window time.Duration) (allowed bool, remaining int, resetAt time.Time, err error)
+
+	// Generic short-lived KV & atomic single-use consume (MFA challenges, replay guards, OIDC state, token cache)
+	GetKV(ctx context.Context, key string) ([]byte, bool, error)
+	SetKV(ctx context.Context, key string, value []byte, ttl time.Duration) error
+	DeleteKV(ctx context.Context, key string) error
+	ConsumeKV(ctx context.Context, key string) ([]byte, bool, error)
 }

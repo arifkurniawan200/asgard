@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
-import { AdminUser, api, ApiError, Group, Policy, ProtectedApp } from "../../lib/api";
+import { AdminUser, api, ApiError, Group, Policy, ProtectedApp, TimeWindow } from "../../lib/api";
+
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 export function PoliciesPage() {
   const [policies, setPolicies] = useState<Policy[]>([]);
@@ -17,6 +19,16 @@ export function PoliciesPage() {
   const [methodsText, setMethodsText] = useState("*");
   const [effect, setEffect] = useState<"allow" | "deny">("allow");
   const [priority, setPriority] = useState(100);
+
+  // Phase 2 context-aware & Step-Up fields
+  const [cidrsText, setCidrsText] = useState("");
+  const [stepUpSeconds, setStepUpSeconds] = useState(0);
+  const [expiresAtLocal, setExpiresAtLocal] = useState("");
+  const [useTimeWindow, setUseTimeWindow] = useState(false);
+  const [twDays, setTwDays] = useState<string[]>(["Mon", "Tue", "Wed", "Thu", "Fri"]);
+  const [twStart, setTwStart] = useState("09:00");
+  const [twEnd, setTwEnd] = useState("18:00");
+  const [twZone, setTwZone] = useState("Asia/Jakarta");
 
   async function load() {
     const [pList, aList, gList, uList] = await Promise.all([
@@ -39,10 +51,31 @@ export function PoliciesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  function toggleDay(day: string) {
+    setTwDays((prev) => (prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]));
+  }
+
+  function applyJITPreset(hours: number) {
+    const dt = new Date(Date.now() + hours * 3600 * 1000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    setExpiresAtLocal(
+      `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`,
+    );
+  }
+
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     setError("");
     try {
+      const allowed_cidrs = cidrsText
+        .split(",")
+        .map((c) => c.trim())
+        .filter(Boolean);
+      const time_window: TimeWindow | null = useTimeWindow
+        ? { days: twDays, start: twStart, end: twEnd, timezone: twZone || "UTC" }
+        : null;
+      const expires_at = expiresAtLocal ? new Date(expiresAtLocal).toISOString() : null;
+
       await api.createPolicy({
         name,
         app_id: appId ? appId : null,
@@ -56,8 +89,16 @@ export function PoliciesPage() {
         effect,
         priority: Number(priority) || 100,
         is_enabled: true,
+        allowed_cidrs: allowed_cidrs.length ? allowed_cidrs : undefined,
+        time_window,
+        expires_at,
+        require_recent_mfa_seconds: Number(stepUpSeconds) || 0,
       });
       setName("");
+      setCidrsText("");
+      setStepUpSeconds(0);
+      setExpiresAtLocal("");
+      setUseTimeWindow(false);
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to create policy");
@@ -84,22 +125,23 @@ export function PoliciesPage() {
       <div>
         <h1 className="text-xl font-semibold text-ink">Access Policies</h1>
         <p className="text-sm text-muted">
-          Default-Deny enforcement: explicit deny rules always override allow rules.
+          Context-Aware Default-Deny RBAC: explicit deny always wins; optional CIDR, Time Window, JIT Expiry, and Step-Up MFA.
         </p>
       </div>
 
       {error && <div className="rounded-lg border border-deny/30 bg-deny/5 px-4 py-2.5 text-sm text-deny">{error}</div>}
 
-      <form onSubmit={handleCreate} className="bg-surface border border-line rounded-xl p-5 space-y-3">
+      <form onSubmit={handleCreate} className="bg-surface border border-line rounded-xl p-5 space-y-4">
         <div className="flex items-center gap-2 text-sm font-medium text-ink">
           <Plus className="w-4 h-4 text-fjord" />
           <span>Add policy rule</span>
         </div>
+
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <input
             type="text"
             required
-            placeholder="Rule name (e.g. sre-grafana-read)"
+            placeholder="Rule name (e.g. sre-adminer-jit)"
             value={name}
             onChange={(e) => setName(e.target.value)}
             className="rounded-lg border border-line px-3 py-2 text-sm"
@@ -170,21 +212,123 @@ export function PoliciesPage() {
             <option value="allow">Effect: ALLOW</option>
             <option value="deny">Effect: DENY</option>
           </select>
-          <div className="flex gap-2">
+          <input
+            type="number"
+            value={priority}
+            onChange={(e) => setPriority(Number(e.target.value))}
+            className="rounded-lg border border-line px-3 py-2 text-sm font-mono"
+            placeholder="Priority (100)"
+            title="Priority (lower evaluated first)"
+          />
+        </div>
+
+        <div className="pt-3 border-t border-line grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-muted mb-1">Allowed CIDRs (optional)</label>
+            <input
+              type="text"
+              placeholder="10.0.0.0/8, 192.168.1.0/24"
+              value={cidrsText}
+              onChange={(e) => setCidrsText(e.target.value)}
+              className="w-full rounded-lg border border-line px-3 py-2 text-sm font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-muted mb-1">Step-Up MFA Max Age (seconds, 0=off)</label>
             <input
               type="number"
-              value={priority}
-              onChange={(e) => setPriority(Number(e.target.value))}
-              className="w-24 rounded-lg border border-line px-3 py-2 text-sm font-mono"
-              title="Priority (lower evaluated first)"
+              min={0}
+              value={stepUpSeconds}
+              onChange={(e) => setStepUpSeconds(Number(e.target.value))}
+              placeholder="e.g. 900 (15m)"
+              className="w-full rounded-lg border border-line px-3 py-2 text-sm font-mono"
             />
-            <button
-              type="submit"
-              className="flex-1 rounded-lg bg-fjord hover:bg-fjord-dark text-white text-sm font-medium px-4 py-2 cursor-pointer"
-            >
-              Add policy
-            </button>
           </div>
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-xs font-medium text-muted">JIT Expiration (optional)</label>
+              <div className="flex gap-1">
+                {[1, 4, 24].map((h) => (
+                  <button
+                    key={h}
+                    type="button"
+                    onClick={() => applyJITPreset(h)}
+                    className="rounded border border-line px-1.5 py-0.5 text-[11px] font-mono text-muted hover:text-ink cursor-pointer"
+                  >
+                    +{h}h
+                  </button>
+                ))}
+              </div>
+            </div>
+            <input
+              type="datetime-local"
+              value={expiresAtLocal}
+              onChange={(e) => setExpiresAtLocal(e.target.value)}
+              className="w-full rounded-lg border border-line px-3 py-2 text-sm font-mono"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-2">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-ink cursor-pointer">
+              <input
+                type="checkbox"
+                checked={useTimeWindow}
+                onChange={(e) => setUseTimeWindow(e.target.checked)}
+              />
+              <span>Restrict to Time Window</span>
+            </label>
+            {useTimeWindow && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <div className="flex flex-wrap gap-1">
+                  {WEEKDAYS.map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => toggleDay(d)}
+                      className={`rounded px-2 py-1 text-xs font-mono border cursor-pointer ${
+                        twDays.includes(d)
+                          ? "bg-fjord text-white border-fjord"
+                          : "bg-canvas text-muted border-line"
+                      }`}
+                    >
+                      {d}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  value={twStart}
+                  onChange={(e) => setTwStart(e.target.value)}
+                  className="w-20 rounded border border-line px-2 py-1 text-xs font-mono"
+                  placeholder="09:00"
+                />
+                <span className="text-xs text-muted">-</span>
+                <input
+                  type="text"
+                  value={twEnd}
+                  onChange={(e) => setTwEnd(e.target.value)}
+                  className="w-20 rounded border border-line px-2 py-1 text-xs font-mono"
+                  placeholder="18:00"
+                />
+                <input
+                  type="text"
+                  value={twZone}
+                  onChange={(e) => setTwZone(e.target.value)}
+                  className="w-36 rounded border border-line px-2 py-1 text-xs font-mono"
+                  placeholder="Asia/Jakarta"
+                />
+              </div>
+            )}
+          </div>
+
+          <button
+            type="submit"
+            className="rounded-lg bg-fjord hover:bg-fjord-dark text-white text-sm font-medium px-5 py-2 cursor-pointer"
+          >
+            Add policy
+          </button>
         </div>
       </form>
 
@@ -193,7 +337,7 @@ export function PoliciesPage() {
           <thead className="bg-canvas border-b border-line text-xs text-muted">
             <tr>
               <th className="px-4 py-3 font-medium">Priority / Rule</th>
-              <th className="px-4 py-3 font-medium">Target</th>
+              <th className="px-4 py-3 font-medium">Target &amp; Constraints</th>
               <th className="px-4 py-3 font-medium">Subject</th>
               <th className="px-4 py-3 font-medium">Effect</th>
               <th className="px-4 py-3 font-medium text-right">Action</th>
@@ -208,10 +352,32 @@ export function PoliciesPage() {
                     {p.name}
                   </div>
                 </td>
-                <td className="px-4 py-3 font-mono text-xs">
+                <td className="px-4 py-3 font-mono text-xs space-y-1">
                   <div className="text-ink">{resolveAppLabel(p.app_id)}</div>
                   <div className="text-muted">
                     {p.methods.join(",")} {p.path_pattern}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {p.allowed_cidrs && p.allowed_cidrs.length > 0 && (
+                      <span className="rounded bg-canvas border border-line px-1.5 py-0.5 text-[11px] text-ink">
+                        CIDR: {p.allowed_cidrs.join(", ")}
+                      </span>
+                    )}
+                    {p.time_window && (
+                      <span className="rounded bg-canvas border border-line px-1.5 py-0.5 text-[11px] text-ink">
+                        {p.time_window.days.join("/")} {p.time_window.start}-{p.time_window.end} ({p.time_window.timezone})
+                      </span>
+                    )}
+                    {p.expires_at && (
+                      <span className="rounded bg-warn/10 text-warn px-1.5 py-0.5 text-[11px]">
+                        JIT exp: {new Date(p.expires_at).toLocaleString()}
+                      </span>
+                    )}
+                    {p.require_recent_mfa_seconds && p.require_recent_mfa_seconds > 0 ? (
+                      <span className="rounded bg-fjord/10 text-fjord px-1.5 py-0.5 text-[11px]">
+                        Step-Up MFA &le; {p.require_recent_mfa_seconds}s
+                      </span>
+                    ) : null}
                   </div>
                 </td>
                 <td className="px-4 py-3 font-mono text-xs text-ink">{resolveSubjectLabel(p)}</td>

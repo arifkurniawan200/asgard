@@ -118,6 +118,7 @@ func forwardAuthHandler(authSvc *auth.Service) http.HandlerFunc {
 			Accept:          r.Header.Get("Accept"),
 			RequestedWith:   r.Header.Get("X-Requested-With"),
 			RawSessionToken: readCookie(r, SessionCookieName),
+			RawServiceToken: extractServiceToken(r),
 			RequestID:       reqID,
 		})
 
@@ -169,8 +170,12 @@ func forwardAuthHandler(authSvc *auth.Service) http.HandlerFunc {
 </html>`, html.EscapeString(forwardedHost), html.EscapeString(res.Reason), html.EscapeString(res.RequestID))
 				return
 			}
+			errCode := "forbidden"
+			if res.Reason == "step_up_mfa_required" {
+				errCode = "step_up_mfa_required"
+			}
 			writeJSON(w, http.StatusForbidden, map[string]string{
-				"error":      "forbidden",
+				"error":      errCode,
 				"reason":     res.Reason,
 				"request_id": res.RequestID,
 			})
@@ -183,6 +188,20 @@ func forwardAuthHandler(authSvc *auth.Service) http.HandlerFunc {
 			})
 		}
 	}
+}
+
+func extractServiceToken(r *http.Request) string {
+	if tok := strings.TrimSpace(r.Header.Get("X-Asgard-Token")); tok != "" {
+		return tok
+	}
+	authz := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
+		tok := strings.TrimSpace(authz[7:])
+		if strings.HasPrefix(tok, auth.ServiceTokenAuthPrefix) {
+			return tok
+		}
+	}
+	return ""
 }
 
 func defaultFailClosedVerify(authHost string) http.HandlerFunc {

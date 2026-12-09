@@ -1,6 +1,8 @@
 package config
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -47,6 +49,7 @@ type Config struct {
 	BootstrapAdminEmail    string
 	BootstrapAdminPassword string
 	SeedDemo               bool
+	EncryptionKey          string
 }
 
 func Load() (Config, error) {
@@ -123,6 +126,7 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 		BootstrapAdminEmail:    strings.ToLower(getString("ASGARD_BOOTSTRAP_ADMIN_EMAIL", "")),
 		BootstrapAdminPassword: getString("ASGARD_BOOTSTRAP_ADMIN_PASSWORD", ""),
 		SeedDemo:               parseBool("ASGARD_SEED_DEMO", false),
+		EncryptionKey:          getString("ASGARD_ENCRYPTION_KEY", ""),
 	}
 
 	if cfg.BaseDomain == "" {
@@ -145,6 +149,13 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 	}
 	if cfg.DatabaseURL == "" {
 		errs = append(errs, errors.New("DATABASE_URL is required"))
+	}
+	if cfg.EncryptionKey != "" {
+		if _, err := DecodeEncryptionKey(cfg.EncryptionKey); err != nil {
+			errs = append(errs, fmt.Errorf("invalid ASGARD_ENCRYPTION_KEY: %w", err))
+		}
+	} else if cfg.Env == "production" {
+		errs = append(errs, errors.New("ASGARD_ENCRYPTION_KEY is required in production"))
 	}
 
 	switch cfg.CacheDriver {
@@ -185,4 +196,23 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// DecodeEncryptionKey parses a 32-byte AES-256 key encoded as 64 hex chars or base64.
+func DecodeEncryptionKey(raw string) ([]byte, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("encryption key is empty")
+	}
+	if len(trimmed) == 64 {
+		if b, err := hex.DecodeString(trimmed); err == nil && len(b) == 32 {
+			return b, nil
+		}
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if b, err := enc.DecodeString(trimmed); err == nil && len(b) == 32 {
+			return b, nil
+		}
+	}
+	return nil, errors.New("must be a 64-char hex or base64 string encoding 32 bytes")
 }

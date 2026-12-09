@@ -54,6 +54,7 @@ services:
       ASGARD_PUBLIC_ADDR: ":8080"
       ASGARD_INTERNAL_ADDR: ":8081"
       SQLITE_CACHE_PATH: "/data/asgard_cache.db"
+      ASGARD_ENCRYPTION_KEY: "${ASGARD_ENCRYPTION_KEY:-}"
     volumes:
       - asgard_cache:/data
     networks:

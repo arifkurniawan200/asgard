@@ -18,6 +18,10 @@ Mengacu pada skill `tdd` dan `codebase-design`, seluruh pengujian otomatis difok
 | **6** | **ObjectStore & Icon/Export Seam** | `admin.Service.{UploadAppIcon,ExportAuditLogs}` + S3 memory fake & S3 integration check (`internal/admin`) | Penolakan file > 512 KB, penolakan SVG/executable berdasarkan *magic bytes*, pembersihan ikon lama, serta format CSV/JSONL dan presigned URL ekspor. | Kebijakan bucket/CORS di sisi server S3 Altare U3. |
 | **7** | **HTTP Server Security Seam** | `httptest` terhadap router publik (`:8080`) dan internal (`:8081`) (`internal/adapter/httpserver`) | Keterisolasian `/api/auth/verify` (tidak pernah ada di `:8080`), penegakan CSRF & `Origin` check pada mutasi, RBAC Superadmin pada `/api/admin/*`, serta atribut cookie aman. | Konfigurasi middleware Traefik v3 dan isolasi jaringan Docker. |
 | **8** | **Docker Compose + Traefik E2E Seam** | Skrip verifikasi `curl` terhadap stack Docker hidup (`deploy/docker-compose.yml`) | Integrasi nyata Traefik v3 (`strip-asgard-headers` + `ForwardAuth` + `internal: true`), auto-login Grafana, proteksi Adminer & Traefik Dashboard. | Beban trafik ribuan request/detik jangka panjang. |
+| **9** | **Crypto & TOTP/MFA Seam** | `auth.SecretBox` & `auth.Service` MFA (`internal/auth/crypto.go`, `totp.go`, `mfa.go`) | Enkripsi AES-256-GCM secret TOTP/OIDC, validasi RFC 6238, blokir replay per time-step via `ConsumeKV`, 8 recovery codes sekali pakai, dan Step-Up MFA. | Kesiapan jam NTP pada perangkat authenticator pengguna. |
+| **10** | **Context-Aware Policy Seam** | `policy.EvaluateWithContext` & `policy.SimulateWithContext` (`internal/policy/context.go`) | Validasi & pencocokan CIDR IPv4/IPv6 (`X-Forwarded-For`), *time-window* lintas hari/zona waktu IANA, kedaluwarsa grant JIT (`expires_at`), serta simulasi kontekstual. | Pemalsuan header IP jika reverse proxy tidak mengonfigurasi trusted proxy. |
+| **11** | **OIDC Federation & JWKS Seam** | `auth.FetchOIDCDiscovery`, `VerifyIDToken`, `CompleteOIDCCallback` (`internal/auth/oidc_jwt.go`, `oidc.go`) | PKCE `S256`, binding cookie `HttpOnly` + validasi `state`/`nonce`, verifikasi tanda tangan RSA/ECDSA JWKS murni Go (menolak `alg:none`/`HS256`), JIT provisioning, dan pemetaan grup. | Ketersediaan upstream IdP eksternal di jaringan publik. |
+| **12** | **Service Token & Phase 2 E2E Seam** | `auth.verifyServiceToken` + `phase2_acceptance_test.go` (`internal/adapter/httpserver`) | Ekstraksi `Authorization: Bearer asg_...` & `X-Asgard-Token`, pembatasan app/path/method/CIDR, respons `401` (bukan `302`), invalidasi cache instan saat revoke, dan alur UI Fase 2. | Rotasi token otomatis oleh konsumen CI/CD eksternal. |
 
 ---
 
@@ -66,13 +70,17 @@ Mengacu pada skill `tdd` dan `codebase-design`, seluruh pengujian otomatis difok
 
 ---
 
-## 3. Roadmap Fase 2 — Hardening & Enterprise Federation (Terpisah Setelah MVP)
+## 3. Roadmap Fase 2 — Hardening & Enterprise Federation
 
-Milestone **M5** baru dikerjakan setelah seluruh M1–M4 stabil dan diverifikasi:
-1. **TOTP MFA + Recovery Codes & Step-Up Auth**: Enkripsi secret TOTP di DB, penanda `mfa_verified_at` pada `sessions`, dan atribut `require_recent_mfa_seconds` pada `policies`.
-2. **Upstream OIDC / OAuth2 Federation**: PKCE `S256`, validasi `state` & `nonce`, pemetaan klaim grup ke `groups` Asgard.
-3. **Context-Aware Policies & JIT Access**: Evaluasi CIDR client (`X-Forwarded-For` terpercaya), *time-window*, dan *expiring policy grants*.
-4. **Scoped Service Tokens**: Token API non-interaktif (`Authorization: Bearer asg_...`) dengan hash terpisah dan scope app/path/method ketat.
+### Milestone 5 (M5): Zero-Trust Hardening & Enterprise Federation — **SELESAI**
+- **Target Slices**:
+  1. **TOTP MFA + Recovery Codes & Step-Up Auth (`F2.1`)**: Enkripsi AES-256-GCM (`SecretBox` / `ASGARD_ENCRYPTION_KEY`), TOTP RFC 6238 + replay guard, 8 *recovery codes* sekali pakai, login 2-tahap, penanda `mfa_verified_at` pada `sessions`, dan atribut `require_recent_mfa_seconds` pada `policies` (`302 /mfa-step-up` / `403 step_up_mfa_required`).
+  2. **Upstream OIDC / OAuth2 Federation (`F2.2`)**: Migrasi `0002_phase2.sql` (`oidc_providers`, `oidc_identities`), PKCE `S256`, `state` + `HttpOnly` bind cookie + `nonce`, verifikasi JWT RSA/ECDSA JWKS murni Go (menolak `alg:none`/`HS256`), *JIT provisioning*, dan pemetaan klaim grup.
+  3. **Context-Aware Policies & JIT Access (`F2.3`)**: Evaluasi CIDR client (`allowed_cidrs`), *time-window* (`time_window` dengan hari, jam `HH:MM`, zona waktu IANA, termasuk rentang lintas tengah malam), *expiring policy grants* (`expires_at`), filter app portal kontekstual, serta Simulator Fase 2.
+  4. **Scoped Service Tokens (`F2.4`)**: Token API non-interaktif (`Authorization: Bearer asg_...` & `X-Asgard-Token`) dengan hash SHA-256 terpisah, scope app/path/method/CIDR ketat, serta invalidasi cache instan saat pencabutan.
+  5. **Embedded React UI Fase 2**: Halaman `/mfa-step-up`, kontrol MFA + QR TOTP + recovery codes di `/portal`, manajemen MFA user, OIDC Providers (`/admin/oidc-providers`), Service Tokens (`/admin/service-tokens`), serta form policy & simulator kontekstual.
+- **Verifikasi M5**:
+  - Seluruh unit, contract (Memory/SQLite/Redis), dan 5 Acceptance Criteria Fase 2 (`TestPhase2AcceptanceCriteria_P2AC1_To_P2AC5`) lulus 100% di bawah `go test -race -v ./...`.
 
 ---
 

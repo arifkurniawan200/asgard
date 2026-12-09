@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, FlaskConical, XCircle } from "lucide-react";
+import { CheckCircle2, FlaskConical, ShieldAlert, XCircle } from "lucide-react";
 import { AdminUser, api, ApiError, ProtectedApp, SimulationResult } from "../../lib/api";
 
 export function SimulatorPage() {
@@ -10,6 +10,9 @@ export function SimulatorPage() {
   const [host, setHost] = useState("");
   const [path, setPath] = useState("/");
   const [method, setMethod] = useState("GET");
+  const [clientIP, setClientIP] = useState("10.0.0.10");
+  const [atTimeLocal, setAtTimeLocal] = useState("");
+  const [mfaAgo, setMfaAgo] = useState("");
   const [result, setResult] = useState<SimulationResult | null>(null);
   const [error, setError] = useState("");
 
@@ -28,19 +31,35 @@ export function SimulatorPage() {
     e.preventDefault();
     setError("");
     try {
-      const res = await api.simulatePolicy({ user_id: userId, host, path, method });
+      const parsedAgo = mfaAgo.trim() !== "" ? Number(mfaAgo) : undefined;
+      const res = await api.simulatePolicy({
+        user_id: userId,
+        host,
+        path,
+        method,
+        client_ip: clientIP.trim() || undefined,
+        at_time: atTimeLocal ? new Date(atTimeLocal).toISOString() : undefined,
+        mfa_verified_ago_seconds: parsedAgo !== undefined && !Number.isNaN(parsedAgo) ? parsedAgo : undefined,
+      });
       setResult(res);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Simulation failed");
     }
   }
 
+  const cardTheme =
+    result?.decision === "allow"
+      ? "border-allow/40 bg-allow/5"
+      : result?.decision === "step_up_required"
+        ? "border-warn/40 bg-warn/5"
+        : "border-deny/40 bg-deny/5";
+
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-semibold text-ink">Policy Simulator</h1>
         <p className="text-sm text-muted">
-          Test whether a user is allowed to perform a request before changes affect production traffic.
+          Test context-aware RBAC rules (CIDR, Time Window, JIT Expiry, Step-Up MFA) before affecting production traffic.
         </p>
       </div>
 
@@ -102,6 +121,40 @@ export function SimulatorPage() {
             />
           </div>
         </div>
+
+        <div className="grid sm:grid-cols-3 gap-3 pt-2 border-t border-line">
+          <div>
+            <label className="block text-xs font-medium text-muted mb-1">Client IP</label>
+            <input
+              type="text"
+              value={clientIP}
+              onChange={(e) => setClientIP(e.target.value)}
+              placeholder="10.0.0.10"
+              className="w-full rounded-lg border border-line px-3 py-2 text-sm font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-muted mb-1">Evaluation Time (blank = now)</label>
+            <input
+              type="datetime-local"
+              value={atTimeLocal}
+              onChange={(e) => setAtTimeLocal(e.target.value)}
+              className="w-full rounded-lg border border-line px-3 py-2 text-sm font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-muted mb-1">MFA Verified Ago (seconds, blank=none)</label>
+            <input
+              type="number"
+              min={0}
+              value={mfaAgo}
+              onChange={(e) => setMfaAgo(e.target.value)}
+              placeholder="e.g. 60 or 1800"
+              className="w-full rounded-lg border border-line px-3 py-2 text-sm font-mono"
+            />
+          </div>
+        </div>
+
         <div className="flex justify-end">
           <button
             type="submit"
@@ -116,16 +169,12 @@ export function SimulatorPage() {
       {error && <div className="rounded-lg border border-deny/30 bg-deny/5 px-4 py-2.5 text-sm text-deny">{error}</div>}
 
       {result && (
-        <div
-          className={`rounded-xl border p-6 ${
-            result.decision === "allow"
-              ? "border-allow/40 bg-allow/5"
-              : "border-deny/40 bg-deny/5"
-          }`}
-        >
+        <div className={`rounded-xl border p-6 ${cardTheme}`}>
           <div className="flex items-center gap-3">
             {result.decision === "allow" ? (
               <CheckCircle2 className="w-6 h-6 text-allow" />
+            ) : result.decision === "step_up_required" ? (
+              <ShieldAlert className="w-6 h-6 text-warn" />
             ) : (
               <XCircle className="w-6 h-6 text-deny" />
             )}
@@ -135,7 +184,11 @@ export function SimulatorPage() {
               </div>
               <div className="text-xs font-mono text-muted">
                 {result.method} https://{result.host}
-                {result.path} · reason: {result.reason}
+                {result.path}
+                {result.client_ip ? ` · IP ${result.client_ip}` : ""} · reason: {result.reason}
+                {result.required_mfa_max_age_seconds
+                  ? ` · max MFA age: ${result.required_mfa_max_age_seconds}s`
+                  : ""}
               </div>
             </div>
           </div>

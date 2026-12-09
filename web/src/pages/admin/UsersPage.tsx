@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { KeyRound, Plus, UserCheck, UserX } from "lucide-react";
+import { KeyRound, Plus, ShieldOff, UserCheck, UserX } from "lucide-react";
 import { AdminUser, api, ApiError, Group } from "../../lib/api";
 
 export function UsersPage() {
@@ -83,11 +83,23 @@ export function UsersPage() {
     setNotice(`All active sessions revoked for ${u.email}.`);
   }
 
+  async function handleResetMFA(u: AdminUser) {
+    setError("");
+    setNotice("");
+    try {
+      await api.adminResetUserMFA(u.id);
+      setNotice(`Reset MFA and revoked active sessions for ${u.email}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "MFA reset failed");
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-semibold text-ink">Users</h1>
-        <p className="text-sm text-muted">Manage human identities, group memberships, and instant offboarding.</p>
+        <p className="text-sm text-muted">Manage human identities, group memberships, MFA status, and instant offboarding.</p>
       </div>
 
       {error && <div className="rounded-lg border border-deny/30 bg-deny/5 px-4 py-2.5 text-sm text-deny">{error}</div>}
@@ -170,7 +182,7 @@ export function UsersPage() {
             <tr>
               <th className="px-4 py-3 font-medium">Identity</th>
               <th className="px-4 py-3 font-medium">Groups</th>
-              <th className="px-4 py-3 font-medium">Status</th>
+              <th className="px-4 py-3 font-medium">Status &amp; MFA</th>
               <th className="px-4 py-3 font-medium text-right">Actions</th>
             </tr>
           </thead>
@@ -211,7 +223,7 @@ export function UsersPage() {
                     })}
                   </div>
                 </td>
-                <td className="px-4 py-3">
+                <td className="px-4 py-3 space-x-1.5 whitespace-nowrap">
                   <span
                     className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${
                       u.is_active ? "bg-allow/10 text-allow" : "bg-deny/10 text-deny"
@@ -219,8 +231,25 @@ export function UsersPage() {
                   >
                     {u.is_active ? "Active" : "Suspended"}
                   </span>
+                  <span
+                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-mono ${
+                      u.mfa_enabled ? "bg-fjord/10 text-fjord" : "bg-canvas text-muted border border-line"
+                    }`}
+                  >
+                    {u.mfa_enabled ? "MFA On" : "MFA Off"}
+                  </span>
                 </td>
                 <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
+                  {u.mfa_enabled && (
+                    <button
+                      type="button"
+                      onClick={() => void handleResetMFA(u)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-warn/40 text-warn hover:bg-warn/5 px-2.5 py-1 text-xs cursor-pointer"
+                    >
+                      <ShieldOff className="w-3.5 h-3.5" />
+                      <span>Reset MFA</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void handleRevokeAll(u)}

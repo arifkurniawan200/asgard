@@ -43,6 +43,13 @@ CREATE TABLE IF NOT EXISTS rate_limits (
     reset_at   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_rl_reset ON rate_limits (reset_at);
+
+CREATE TABLE IF NOT EXISTS ephemeral_kv (
+    k          TEXT PRIMARY KEY,
+    v          BLOB NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kv_exp ON ephemeral_kv (expires_at);
 `
 
 // Store implements port.EphemeralStore using pure-Go SQLite in WAL mode.
@@ -127,6 +134,9 @@ func (s *Store) sweepExpired(ctx context.Context) error {
 		return err
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM rate_limits WHERE reset_at <= ?`, now); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM ephemeral_kv WHERE expires_at <= ?`, now); err != nil {
 		return err
 	}
 	return nil
@@ -312,6 +322,81 @@ func (s *Store) AllowRate(ctx context.Context, key string, limit int, window tim
 		return false, 0, resetAt, nil
 	}
 	return true, limit - count, resetAt, nil
+}
+
+func (s *Store) GetKV(ctx context.Context, key string) ([]byte, bool, error) {
+	var val []byte
+	var expiresAt int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT v, expires_at FROM ephemeral_kv WHERE k = ?`,
+		key,
+	).Scan(&val, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	now := time.Now().UTC().UnixNano()
+	if now >= expiresAt {
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM ephemeral_kv WHERE k = ?`, key)
+		return nil, false, nil
+	}
+	return val, true, nil
+}
+
+func (s *Store) SetKV(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	if ttl <= 0 {
+		return s.DeleteKV(ctx, key)
+	}
+	exp := time.Now().UTC().Add(ttl).UnixNano()
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO ephemeral_kv (k, v, expires_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(k) DO UPDATE SET
+			v = excluded.v,
+			expires_at = excluded.expires_at
+	`, key, value, exp)
+	return err
+}
+
+func (s *Store) DeleteKV(ctx context.Context, key string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM ephemeral_kv WHERE k = ?`, key)
+	return err
+}
+
+func (s *Store) ConsumeKV(ctx context.Context, key string) ([]byte, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var val []byte
+	var expiresAt int64
+	err = tx.QueryRowContext(ctx,
+		`SELECT v, expires_at FROM ephemeral_kv WHERE k = ?`,
+		key,
+	).Scan(&val, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM ephemeral_kv WHERE k = ?`, key); err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+
+	now := time.Now().UTC().UnixNano()
+	if now >= expiresAt {
+		return nil, false, nil
+	}
+	return val, true, nil
 }
 
 func normalizeHost(h string) string {

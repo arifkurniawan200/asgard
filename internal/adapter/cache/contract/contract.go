@@ -251,4 +251,69 @@ func RunEphemeralStoreContract(t *testing.T, newHarness func(t *testing.T) Harne
 			t.Fatalf("expected exactly %d concurrent requests allowed, got %d", limit, got)
 		}
 	})
+
+	t.Run("ephemeral kv set get delete consume and ttl expiry", func(t *testing.T) {
+		h := newHarness(t)
+		ctx := context.Background()
+
+		if got, ok, err := h.Store.GetKV(ctx, "kv-missing"); err != nil || ok || got != nil {
+			t.Fatalf("expected kv miss, got=(%v, %v, %v)", got, ok, err)
+		}
+
+		if err := h.Store.SetKV(ctx, "kv-1", []byte(`{"step":1}`), 120*time.Millisecond); err != nil {
+			t.Fatalf("SetKV failed: %v", err)
+		}
+		got, ok, err := h.Store.GetKV(ctx, "kv-1")
+		if err != nil || !ok || string(got) != `{"step":1}` {
+			t.Fatalf("expected kv hit, got=(%q, %v, %v)", string(got), ok, err)
+		}
+
+		advance(h, 200*time.Millisecond)
+		if got, ok, err := h.Store.GetKV(ctx, "kv-1"); err != nil || ok || got != nil {
+			t.Fatalf("expected expired kv miss, got=(%v, %v, %v)", got, ok, err)
+		}
+
+		if err := h.Store.SetKV(ctx, "kv-del", []byte("bye"), 5*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Store.DeleteKV(ctx, "kv-del"); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := h.Store.GetKV(ctx, "kv-del"); err != nil || ok {
+			t.Fatalf("expected deleted kv miss, ok=%v err=%v", ok, err)
+		}
+
+		// Atomic ConsumeKV: concurrent callers must see exactly 1 winner.
+		const total = 12
+		key := fmt.Sprintf("kv-once:%d", time.Now().UnixNano())
+		if err := h.Store.SetKV(ctx, key, []byte("secret-payload"), 5*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var winners atomic.Int32
+		for range total {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				val, ok, err := h.Store.ConsumeKV(ctx, key)
+				if err != nil {
+					t.Errorf("concurrent ConsumeKV error: %v", err)
+					return
+				}
+				if ok {
+					if string(val) != "secret-payload" {
+						t.Errorf("unexpected payload %q", string(val))
+					}
+					winners.Add(1)
+				}
+			}()
+		}
+		wg.Wait()
+		if winners.Load() != 1 {
+			t.Fatalf("expected exactly 1 atomic ConsumeKV winner, got %d", winners.Load())
+		}
+		if _, ok, err := h.Store.GetKV(ctx, key); err != nil || ok {
+			t.Fatalf("expected key deleted after ConsumeKV, ok=%v err=%v", ok, err)
+		}
+	})
 }

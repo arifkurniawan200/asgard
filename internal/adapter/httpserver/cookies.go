@@ -7,8 +7,9 @@ import (
 )
 
 const (
-	SessionCookieName = "asgard_session"
-	CSRFCookieName    = "asgard_csrf"
+	SessionCookieName  = "asgard_session"
+	CSRFCookieName     = "asgard_csrf"
+	OIDCBindCookieName = "asgard_oidc_bind"
 )
 
 func SetSessionCookie(w http.ResponseWriter, cfg config.Config, rawToken string) {
@@ -55,6 +56,30 @@ func ClearAuthCookies(w http.ResponseWriter, cfg config.Config) {
 		Domain:   cfg.BaseDomain,
 		MaxAge:   -1,
 		HttpOnly: false,
+		Secure:   cfg.CookieSecure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func SetOIDCBindCookie(w http.ResponseWriter, cfg config.Config, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     OIDCBindCookieName,
+		Value:    token,
+		Path:     "/api/auth/oidc",
+		MaxAge:   600,
+		HttpOnly: true,
+		Secure:   cfg.CookieSecure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func ClearOIDCBindCookie(w http.ResponseWriter, cfg config.Config) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     OIDCBindCookieName,
+		Value:    "",
+		Path:     "/api/auth/oidc",
+		MaxAge:   -1,
+		HttpOnly: true,
 		Secure:   cfg.CookieSecure,
 		SameSite: http.SameSiteLaxMode,
 	})

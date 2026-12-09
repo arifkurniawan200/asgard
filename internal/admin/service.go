@@ -74,22 +74,34 @@ type AppInput struct {
 }
 
 type PolicyInput struct {
-	Name        string              `json:"name"`
-	AppID       *string             `json:"app_id"`
-	SubjectType domain.SubjectType  `json:"subject_type"`
-	SubjectID   string              `json:"subject_id"`
-	PathPattern string              `json:"path_pattern"`
-	Methods     []string            `json:"methods"`
-	Effect      domain.PolicyEffect `json:"effect"`
-	Priority    int                 `json:"priority"`
-	IsEnabled   bool                `json:"is_enabled"`
+	Name                    string              `json:"name"`
+	AppID                   *string             `json:"app_id"`
+	SubjectType             domain.SubjectType  `json:"subject_type"`
+	SubjectID               string              `json:"subject_id"`
+	PathPattern             string              `json:"path_pattern"`
+	Methods                 []string            `json:"methods"`
+	Effect                  domain.PolicyEffect `json:"effect"`
+	Priority                int                 `json:"priority"`
+	IsEnabled               bool                `json:"is_enabled"`
+	AllowedCIDRs            []string            `json:"allowed_cidrs,omitempty"`
+	TimeWindow              *domain.TimeWindow  `json:"time_window,omitempty"`
+	ExpiresAt               *time.Time          `json:"expires_at,omitempty"`
+	RequireRecentMFASeconds int                 `json:"require_recent_mfa_seconds,omitempty"`
 }
 
 type SimulateRequest struct {
-	UserID string `json:"user_id"`
-	Host   string `json:"host"`
-	Path   string `json:"path"`
-	Method string `json:"method"`
+	UserID                string `json:"user_id"`
+	Host                  string `json:"host"`
+	Path                  string `json:"path"`
+	Method                string `json:"method"`
+	ClientIP              string `json:"client_ip,omitempty"`
+	AtTime                string `json:"at_time,omitempty"`
+	MFAVerifiedAgoSeconds *int   `json:"mfa_verified_ago_seconds,omitempty"`
+}
+
+type PortalAppEntry struct {
+	domain.ProtectedApp
+	RequiresStepUp bool `json:"requires_step_up"`
 }
 
 type SessionSummary struct {
@@ -147,6 +159,20 @@ func NewService(
 // ListPortalApps returns strictly the enabled ProtectedApp entries the caller is allowed
 // to access under current RBAC Policy rules (zero leakage of unauthorized apps).
 func (s *Service) ListPortalApps(ctx context.Context, cs *domain.CachedSession) ([]domain.ProtectedApp, error) {
+	entries, err := s.ListPortalAppsWithContext(ctx, cs, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.ProtectedApp, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.ProtectedApp)
+	}
+	return out, nil
+}
+
+// ListPortalAppsWithContext evaluates portal visibility using the caller's client IP, current time,
+// and MFA verification freshness, tagging apps that currently require MFA step-up.
+func (s *Service) ListPortalAppsWithContext(ctx context.Context, cs *domain.CachedSession, clientIP string) ([]PortalAppEntry, error) {
 	if cs == nil {
 		return nil, domain.ErrUnauthenticated
 	}
@@ -164,8 +190,13 @@ func (s *Service) ListPortalApps(ctx context.Context, cs *domain.CachedSession) 
 		GroupIDs:     cs.GroupIDs,
 		IsSuperadmin: cs.IsSuperadmin,
 	}
+	evalCtx := policy.EvalContext{
+		ClientIP:      clientIP,
+		Now:           s.clock.Now(),
+		MFAVerifiedAt: cs.MFAVerifiedAt,
+	}
 
-	var visible []domain.ProtectedApp
+	var visible []PortalAppEntry
 	for _, app := range apps {
 		if !app.IsEnabled {
 			continue
@@ -181,8 +212,11 @@ func (s *Service) ListPortalApps(ctx context.Context, cs *domain.CachedSession) 
 			App:      app,
 			Policies: scoped,
 		}
-		if canAccessAppInPortal(subj, bundle) {
-			visible = append(visible, app)
+		if ok, requiresStepUp := canAccessAppInPortal(subj, bundle, evalCtx); ok {
+			visible = append(visible, PortalAppEntry{
+				ProtectedApp:   app,
+				RequiresStepUp: requiresStepUp,
+			})
 		}
 	}
 	return visible, nil
@@ -724,11 +758,30 @@ func (s *Service) SimulatePolicy(ctx context.Context, req SimulateRequest) (doma
 		path = "/"
 	}
 
-	return policy.Simulate(policy.Subject{
+	evalTime := s.clock.Now()
+	if rawAt := strings.TrimSpace(req.AtTime); rawAt != "" {
+		parsedAt, err := time.Parse(time.RFC3339, rawAt)
+		if err != nil {
+			return domain.SimulationResult{}, fmt.Errorf("%w: at_time must be RFC3339 timestamp", domain.ErrInvalidInput)
+		}
+		evalTime = parsedAt.UTC()
+	}
+
+	var mfaVerifiedAt *time.Time
+	if req.MFAVerifiedAgoSeconds != nil && *req.MFAVerifiedAgoSeconds >= 0 {
+		t := evalTime.Add(-time.Duration(*req.MFAVerifiedAgoSeconds) * time.Second)
+		mfaVerifiedAt = &t
+	}
+
+	return policy.SimulateWithContext(policy.Subject{
 		UserID:       user.ID,
 		GroupIDs:     groupIDs,
 		IsSuperadmin: user.IsSuperadmin,
-	}, bundle, path, method), nil
+	}, bundle, path, method, policy.EvalContext{
+		ClientIP:      strings.TrimSpace(req.ClientIP),
+		Now:           evalTime,
+		MFAVerifiedAt: mfaVerifiedAt,
+	}), nil
 }
 
 func (s *Service) ListAllActiveSessions(ctx context.Context) ([]SessionSummary, error) {
@@ -816,10 +869,13 @@ func (s *Service) ExportAuditLogs(ctx context.Context, filter domain.AuditFilter
 
 // --- Helpers ---
 
-func canAccessAppInPortal(subj policy.Subject, bundle domain.HostPolicyBundle) bool {
-	if policy.Evaluate(subj, bundle, "/", "GET").Outcome == domain.DecisionAllow {
-		return true
+func canAccessAppInPortal(subj policy.Subject, bundle domain.HostPolicyBundle, evalCtx policy.EvalContext) (allowed bool, requiresStepUp bool) {
+	decRoot := policy.EvaluateWithContext(subj, bundle, "/", "GET", evalCtx)
+	if decRoot.Outcome == domain.DecisionAllow {
+		return true, false
 	}
+	sawStepUp := decRoot.Outcome == domain.DecisionStepUpRequired
+
 	for _, p := range bundle.Policies {
 		if !p.IsEnabled || p.Effect != domain.EffectAllow {
 			continue
@@ -835,11 +891,18 @@ func canAccessAppInPortal(subj policy.Subject, bundle domain.HostPolicyBundle) b
 		if len(p.Methods) > 0 && p.Methods[0] != "*" {
 			probeMethod = p.Methods[0]
 		}
-		if policy.Evaluate(subj, bundle, probePath, probeMethod).Outcome == domain.DecisionAllow {
-			return true
+		dec := policy.EvaluateWithContext(subj, bundle, probePath, probeMethod, evalCtx)
+		if dec.Outcome == domain.DecisionAllow {
+			return true, false
+		}
+		if dec.Outcome == domain.DecisionStepUpRequired {
+			sawStepUp = true
 		}
 	}
-	return false
+	if sawStepUp {
+		return true, true
+	}
+	return false, false
 }
 
 func samplePathForPattern(pat string) string {
@@ -878,6 +941,34 @@ func validatePolicyInput(existingID string, in PolicyInput, now time.Time, isCre
 	if priority == 0 {
 		priority = 100
 	}
+	if in.RequireRecentMFASeconds < 0 {
+		return domain.Policy{}, fmt.Errorf("%w: require_recent_mfa_seconds cannot be negative", domain.ErrInvalidInput)
+	}
+	cidrs := cleanStringSlice(in.AllowedCIDRs)
+	if err := policy.ValidateCIDRs(cidrs); err != nil {
+		return domain.Policy{}, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err)
+	}
+	var twCopy *domain.TimeWindow
+	if in.TimeWindow != nil {
+		tw := *in.TimeWindow
+		tw.Days = cleanStringSlice(tw.Days)
+		tw.Start = strings.TrimSpace(tw.Start)
+		tw.End = strings.TrimSpace(tw.End)
+		tw.Timezone = strings.TrimSpace(tw.Timezone)
+		if tw.Timezone == "" {
+			tw.Timezone = "UTC"
+		}
+		if err := policy.ValidateTimeWindow(&tw); err != nil {
+			return domain.Policy{}, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err)
+		}
+		twCopy = &tw
+	}
+	var expCopy *time.Time
+	if in.ExpiresAt != nil && !in.ExpiresAt.IsZero() {
+		t := in.ExpiresAt.UTC()
+		expCopy = &t
+	}
+
 	id := existingID
 	if isCreate {
 		id = uuid.NewString()
@@ -888,18 +979,22 @@ func validatePolicyInput(existingID string, in PolicyInput, now time.Time, isCre
 		appID = &trimmed
 	}
 	return domain.Policy{
-		ID:          id,
-		Name:        name,
-		AppID:       appID,
-		SubjectType: in.SubjectType,
-		SubjectID:   strings.TrimSpace(in.SubjectID),
-		PathPattern: pathPat,
-		Methods:     methods,
-		Effect:      in.Effect,
-		Priority:    priority,
-		IsEnabled:   in.IsEnabled,
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ID:                      id,
+		Name:                    name,
+		AppID:                   appID,
+		SubjectType:             in.SubjectType,
+		SubjectID:               strings.TrimSpace(in.SubjectID),
+		PathPattern:             pathPat,
+		Methods:                 methods,
+		Effect:                  in.Effect,
+		Priority:                priority,
+		IsEnabled:               in.IsEnabled,
+		AllowedCIDRs:            cidrs,
+		TimeWindow:              twCopy,
+		ExpiresAt:               expCopy,
+		RequireRecentMFASeconds: in.RequireRecentMFASeconds,
+		CreatedAt:               now,
+		UpdatedAt:               now,
 	}, nil
 }
 

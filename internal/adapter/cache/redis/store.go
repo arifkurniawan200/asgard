@@ -21,6 +21,7 @@ const (
 	prefixUserSess = "asgard:user_sess:"
 	prefixHost     = "asgard:host:"
 	prefixRate     = "asgard:rl:"
+	prefixKV       = "asgard:kv:"
 )
 
 var allowRateScript = goredis.NewScript(`
@@ -34,6 +35,14 @@ if pttl < 0 then
 	pttl = tonumber(ARGV[1])
 end
 return {current, pttl}
+`)
+
+var consumeKVScript = goredis.NewScript(`
+local val = redis.call("GET", KEYS[1])
+if val then
+	redis.call("DEL", KEYS[1])
+end
+return val
 `)
 
 // Store implements port.EphemeralStore backed by Redis / Valkey.
@@ -186,6 +195,39 @@ func (s *Store) AllowRate(ctx context.Context, key string, limit int, window tim
 		return false, 0, resetAt, nil
 	}
 	return true, limit - current, resetAt, nil
+}
+
+func (s *Store) GetKV(ctx context.Context, key string) ([]byte, bool, error) {
+	val, err := s.client.Get(ctx, prefixKV+key).Bytes()
+	if errors.Is(err, goredis.Nil) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return val, true, nil
+}
+
+func (s *Store) SetKV(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	if ttl <= 0 {
+		return s.DeleteKV(ctx, key)
+	}
+	return s.client.Set(ctx, prefixKV+key, value, ttl).Err()
+}
+
+func (s *Store) DeleteKV(ctx context.Context, key string) error {
+	return s.client.Del(ctx, prefixKV+key).Err()
+}
+
+func (s *Store) ConsumeKV(ctx context.Context, key string) ([]byte, bool, error) {
+	res, err := consumeKVScript.Run(ctx, s.client, []string{prefixKV + key}).Text()
+	if errors.Is(err, goredis.Nil) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return []byte(res), true, nil
 }
 
 func normalizeHost(h string) string {

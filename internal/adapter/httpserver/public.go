@@ -41,13 +41,19 @@ func NewPublicRouter(deps PublicDeps) http.Handler {
 	r.Get("/api/info", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
 			"service": "asgard",
-			"version": "0.3.0-m3",
+			"version": "0.5.0-m5",
 		})
 	})
+
+	// Public OIDC browser redirects & metadata
+	r.Get("/api/auth/oidc/providers", handleOIDCPublicProviders(deps))
+	r.Get("/api/auth/oidc/{slug}/start", handleOIDCStart(deps))
+	r.Get("/api/auth/oidc/{slug}/callback", handleOIDCCallback(deps))
 
 	r.Group(func(pr chi.Router) {
 		pr.Use(OriginGuard(deps.Config))
 		pr.Post("/api/auth/login", handleLogin(deps))
+		pr.Post("/api/auth/mfa/verify", handleMFAVerifyLogin(deps))
 	})
 
 	r.Group(func(ar chi.Router) {
@@ -56,6 +62,16 @@ func NewPublicRouter(deps PublicDeps) http.Handler {
 
 		ar.Get("/api/auth/me", handleMe(deps))
 		ar.With(RequireCSRF).Post("/api/auth/logout", handleLogout(deps))
+		ar.With(RequireCSRF).Post("/api/auth/mfa/step-up", handleMFAStepUp(deps))
+
+		// Portal Self-Service MFA endpoints
+		ar.Route("/api/portal/mfa", func(mr chi.Router) {
+			mr.Get("/status", handlePortalMFAStatus(deps))
+			mr.With(RequireCSRF).Post("/totp/begin", handlePortalBeginTOTP(deps))
+			mr.With(RequireCSRF).Post("/totp/confirm", handlePortalConfirmTOTP(deps))
+			mr.With(RequireCSRF).Post("/totp/disable", handlePortalDisableTOTP(deps))
+			mr.With(RequireCSRF).Post("/recovery-codes/regenerate", handlePortalRegenRecoveryCodes(deps))
+		})
 
 		// Portal APIs (authenticated end user)
 		ar.Route("/api/portal", func(pr chi.Router) {
@@ -76,6 +92,7 @@ func NewPublicRouter(deps PublicDeps) http.Handler {
 			adm.With(RequireCSRF).Post("/users", handleAdminCreateUser(deps))
 			adm.With(RequireCSRF).Patch("/users/{id}", handleAdminUpdateUser(deps))
 			adm.With(RequireCSRF).Post("/users/{id}/revoke-sessions", handleAdminRevokeUserSessions(deps))
+			adm.With(RequireCSRF).Post("/users/{id}/reset-mfa", handleAdminResetUserMFA(deps))
 
 			adm.Get("/groups", handleAdminListGroups(deps))
 			adm.With(RequireCSRF).Post("/groups", handleAdminCreateGroup(deps))
@@ -94,6 +111,15 @@ func NewPublicRouter(deps PublicDeps) http.Handler {
 			adm.With(RequireCSRF).Patch("/policies/{id}", handleAdminUpdatePolicy(deps))
 			adm.With(RequireCSRF).Delete("/policies/{id}", handleAdminDeletePolicy(deps))
 			adm.With(RequireCSRF).Post("/policies/simulate", handleAdminSimulatePolicy(deps))
+
+			adm.Get("/oidc-providers", handleAdminListOIDCProviders(deps))
+			adm.With(RequireCSRF).Post("/oidc-providers", handleAdminCreateOIDCProvider(deps))
+			adm.With(RequireCSRF).Patch("/oidc-providers/{id}", handleAdminUpdateOIDCProvider(deps))
+			adm.With(RequireCSRF).Delete("/oidc-providers/{id}", handleAdminDeleteOIDCProvider(deps))
+
+			adm.Get("/service-tokens", handleAdminListServiceTokens(deps))
+			adm.With(RequireCSRF).Post("/service-tokens", handleAdminCreateServiceToken(deps))
+			adm.With(RequireCSRF).Delete("/service-tokens/{id}", handleAdminRevokeServiceToken(deps))
 
 			adm.Get("/sessions", handleAdminListSessions(deps))
 			adm.With(RequireCSRF).Delete("/sessions/{id}", handleAdminRevokeSession(deps))
@@ -194,6 +220,15 @@ func handleLogin(deps PublicDeps) http.HandlerFunc {
 			return
 		}
 
+		if res.MFARequired {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"mfa_required":    true,
+				"challenge_token": res.MFAChallengeToken,
+				"redirect_to":     res.RedirectTo,
+			})
+			return
+		}
+
 		csrfToken, err := auth.GenerateCSRFToken()
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{
@@ -208,12 +243,14 @@ func handleLogin(deps PublicDeps) http.HandlerFunc {
 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"user": map[string]any{
-				"id":            res.User.ID,
-				"email":         res.User.Email,
-				"username":      res.User.Username,
-				"display_name":  res.User.DisplayName,
-				"is_superadmin": res.User.IsSuperadmin,
-				"groups":        res.Groups,
+				"id":              res.User.ID,
+				"email":           res.User.Email,
+				"username":        res.User.Username,
+				"display_name":    res.User.DisplayName,
+				"is_superadmin":   res.User.IsSuperadmin,
+				"mfa_enabled":     res.User.MFAEnabled,
+				"mfa_verified_at": res.Session.MFAVerifiedAt,
+				"groups":          res.Groups,
 			},
 			"redirect_to": res.RedirectTo,
 			"csrf_token":  csrfToken,
@@ -234,12 +271,14 @@ func handleMe(deps PublicDeps) http.HandlerFunc {
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"id":            cs.UserID,
-			"email":         cs.Email,
-			"username":      cs.Username,
-			"display_name":  cs.DisplayName,
-			"is_superadmin": cs.IsSuperadmin,
-			"groups":        cs.Groups,
+			"id":              cs.UserID,
+			"email":           cs.Email,
+			"username":        cs.Username,
+			"display_name":    cs.DisplayName,
+			"is_superadmin":   cs.IsSuperadmin,
+			"mfa_enabled":     cs.MFAEnabled,
+			"mfa_verified_at": cs.MFAVerifiedAt,
+			"groups":          cs.Groups,
 		})
 	}
 }

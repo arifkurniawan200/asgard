@@ -4,11 +4,14 @@ import { AuthProvider, useAuth } from "./lib/auth";
 import { AccessDeniedPage } from "./pages/AccessDeniedPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PortalPage } from "./pages/PortalPage";
+import { StepUpPage } from "./pages/StepUpPage";
 import { AdminLayout } from "./pages/admin/AdminLayout";
 import { AppsPage } from "./pages/admin/AppsPage";
 import { AuditLogsPage } from "./pages/admin/AuditLogsPage";
 import { GroupsPage } from "./pages/admin/GroupsPage";
+import { OIDCProvidersPage } from "./pages/admin/OIDCProvidersPage";
 import { PoliciesPage } from "./pages/admin/PoliciesPage";
+import { ServiceTokensPage } from "./pages/admin/ServiceTokensPage";
 import { SessionsPage } from "./pages/admin/SessionsPage";
 import { SimulatorPage } from "./pages/admin/SimulatorPage";
 import { UsersPage } from "./pages/admin/UsersPage";
@@ -54,6 +57,14 @@ export function App() {
           <Route path="/login" element={<LoginPage />} />
           <Route path="/access-denied" element={<AccessDeniedPage />} />
           <Route
+            path="/mfa-step-up"
+            element={
+              <RequireAuth>
+                <StepUpPage />
+              </RequireAuth>
+            }
+          />
+          <Route
             path="/portal"
             element={
               <RequireAuth>
@@ -75,6 +86,8 @@ export function App() {
             <Route path="apps" element={<AppsPage />} />
             <Route path="policies" element={<PoliciesPage />} />
             <Route path="simulator" element={<SimulatorPage />} />
+            <Route path="service-tokens" element={<ServiceTokensPage />} />
+            <Route path="oidc" element={<OIDCProvidersPage />} />
             <Route path="sessions" element={<SessionsPage />} />
             <Route path="audit-logs" element={<AuditLogsPage />} />
           </Route>

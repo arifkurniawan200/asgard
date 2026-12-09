@@ -17,6 +17,9 @@ const (
 	argonThreads uint8  = 1
 	argonKeyLen  uint32 = 32
 	argonSaltLen        = 16
+
+	// OIDCFederatedPasswordMarker marks JIT OIDC accounts that have no local password.
+	OIDCFederatedPasswordMarker = "!oidc-federated!"
 )
 
 var errInvalidPHCHash = errors.New("invalid argon2id PHC hash format")
@@ -41,7 +44,7 @@ func HashPassword(plain string) (string, error) {
 
 // VerifyPassword verifies plain against a PHC-formatted Argon2id hash in constant time.
 func VerifyPassword(plain, encoded string) (bool, error) {
-	if plain == "" || encoded == "" {
+	if plain == "" || encoded == "" || encoded == OIDCFederatedPasswordMarker {
 		return false, nil
 	}
 	parts := strings.Split(encoded, "$")

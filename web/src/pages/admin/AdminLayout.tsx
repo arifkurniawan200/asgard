@@ -4,10 +4,12 @@ import {
   AppWindow,
   ArrowLeft,
   FlaskConical,
+  Globe,
   KeyRound,
   LogOut,
   Shield,
   ShieldCheck,
+  Terminal,
   Users,
   UsersRound,
 } from "lucide-react";
@@ -19,6 +21,8 @@ const navItems = [
   { to: "/admin/apps", label: "Protected Apps", icon: AppWindow },
   { to: "/admin/policies", label: "Policies", icon: Shield },
   { to: "/admin/simulator", label: "Policy Simulator", icon: FlaskConical },
+  { to: "/admin/service-tokens", label: "Service Tokens", icon: Terminal },
+  { to: "/admin/oidc", label: "OIDC Providers", icon: Globe },
   { to: "/admin/sessions", label: "Active Sessions", icon: KeyRound },
   { to: "/admin/audit-logs", label: "Audit Logs", icon: Activity },
 ];

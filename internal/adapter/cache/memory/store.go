@@ -27,12 +27,18 @@ type rateEntry struct {
 	resetAt time.Time
 }
 
+type kvEntry struct {
+	data      []byte
+	expiresAt time.Time
+}
+
 // Store is an in-memory EphemeralStore adapter for fast deterministic tests.
 type Store struct {
 	mu       sync.Mutex
 	sessions map[string]sessionEntry
 	bundles  map[string]bundleEntry
 	rates    map[string]rateEntry
+	kvs      map[string]kvEntry
 	nowFunc  func() time.Time
 }
 
@@ -41,6 +47,7 @@ func New() *Store {
 		sessions: make(map[string]sessionEntry),
 		bundles:  make(map[string]bundleEntry),
 		rates:    make(map[string]rateEntry),
+		kvs:      make(map[string]kvEntry),
 		nowFunc:  func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -170,6 +177,58 @@ func (s *Store) AllowRate(_ context.Context, key string, limit int, window time.
 	return true, limit - entry.count, entry.resetAt, nil
 }
 
+func (s *Store) GetKV(_ context.Context, key string) ([]byte, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, ok := s.kvs[key]
+	if !ok {
+		return nil, false, nil
+	}
+	if !s.nowFunc().Before(entry.expiresAt) {
+		delete(s.kvs, key)
+		return nil, false, nil
+	}
+	return append([]byte(nil), entry.data...), true, nil
+}
+
+func (s *Store) SetKV(_ context.Context, key string, value []byte, ttl time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if ttl <= 0 {
+		delete(s.kvs, key)
+		return nil
+	}
+	s.kvs[key] = kvEntry{
+		data:      append([]byte(nil), value...),
+		expiresAt: s.nowFunc().Add(ttl),
+	}
+	return nil
+}
+
+func (s *Store) DeleteKV(_ context.Context, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.kvs, key)
+	return nil
+}
+
+func (s *Store) ConsumeKV(_ context.Context, key string) ([]byte, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, ok := s.kvs[key]
+	if !ok {
+		return nil, false, nil
+	}
+	delete(s.kvs, key)
+	if !s.nowFunc().Before(entry.expiresAt) {
+		return nil, false, nil
+	}
+	return append([]byte(nil), entry.data...), true, nil
+}
+
 func normalizeHost(h string) string {
 	return strings.ToLower(strings.TrimSpace(h))
 }
@@ -181,6 +240,10 @@ func cloneSession(in domain.CachedSession) domain.CachedSession {
 	}
 	if in.GroupIDs != nil {
 		cp.GroupIDs = append([]string(nil), in.GroupIDs...)
+	}
+	if in.MFAVerifiedAt != nil {
+		t := *in.MFAVerifiedAt
+		cp.MFAVerifiedAt = &t
 	}
 	return cp
 }
@@ -196,6 +259,20 @@ func cloneBundle(in domain.HostPolicyBundle) domain.HostPolicyBundle {
 			cp.Policies[i] = p
 			if p.Methods != nil {
 				cp.Policies[i].Methods = append([]string(nil), p.Methods...)
+			}
+			if p.AllowedCIDRs != nil {
+				cp.Policies[i].AllowedCIDRs = append([]string(nil), p.AllowedCIDRs...)
+			}
+			if p.TimeWindow != nil {
+				tw := *p.TimeWindow
+				if p.TimeWindow.Days != nil {
+					tw.Days = append([]string(nil), p.TimeWindow.Days...)
+				}
+				cp.Policies[i].TimeWindow = &tw
+			}
+			if p.ExpiresAt != nil {
+				t := *p.ExpiresAt
+				cp.Policies[i].ExpiresAt = &t
 			}
 		}
 	}
