@@ -1,0 +1,95 @@
+services:
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy:0.3
+    restart: unless-stopped
+    environment:
+      CONTAINERS: "1"
+      NETWORKS: "1"
+      SERVICES: "1"
+      INFO: "1"
+      VERSION: "1"
+      POST: "0"
+      EXEC: "0"
+      VOLUMES: "0"
+      IMAGES: "0"
+      SECRETS: "0"
+      TASKS: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - socket_proxy
+
+  traefik:
+    image: traefik:v3.3
+    restart: unless-stopped
+    depends_on:
+      - socket-proxy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./traefik/dynamic:/etc/traefik/dynamic:ro
+    networks:
+      - edge
+      - internal
+      - socket_proxy
+
+  asgard:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      ASGARD_PUBLIC_ADDR: ":8080"
+      ASGARD_INTERNAL_ADDR: ":8081"
+      SQLITE_CACHE_PATH: "/data/asgard_cache.db"
+    volumes:
+      - asgard_cache:/data
+    networks:
+      - internal
+      - egress
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=asgard_internal"
+      - "traefik.http.routers.asgard.rule=Host(`auth.${ASGARD_BASE_DOMAIN:-asgard.localhost}`)"
+      - "traefik.http.routers.asgard.entrypoints=websecure"
+      - "traefik.http.routers.asgard.tls=true"
+      - "traefik.http.routers.asgard.middlewares=security-headers@file,edge-ratelimit@file"
+      # Expose ONLY the public listener (:8080). Never expose :8081.
+      - "traefik.http.services.asgard.loadbalancer.server.port=8080"
+
+  whoami:
+    image: traefik/whoami:v1.10
+    restart: unless-stopped
+    networks:
+      - internal
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=asgard_internal"
+      - "traefik.http.routers.whoami.rule=Host(`whoami.${ASGARD_BASE_DOMAIN:-asgard.localhost}`)"
+      - "traefik.http.routers.whoami.entrypoints=websecure"
+      - "traefik.http.routers.whoami.tls=true"
+      - "traefik.http.routers.whoami.middlewares=internal-zero-trust@file"
+      - "traefik.http.services.whoami.loadbalancer.server.port=80"
+
+networks:
+  edge:
+    driver: bridge
+  internal:
+    name: asgard_internal
+    internal: true
+  socket_proxy:
+    internal: true
+  egress:
+    driver: bridge
+
+volumes:
+  asgard_cache:

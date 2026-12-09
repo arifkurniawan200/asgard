@@ -1,0 +1,55 @@
+http:
+  middlewares:
+    # 1. Standard browser & transport security headers
+    security-headers:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        contentTypeNosniff: true
+        frameDeny: true
+        referrerPolicy: "strict-origin-when-cross-origin"
+
+    # 2. Anti-spoofing: strip any client-supplied X-Asgard-* headers before ForwardAuth
+    strip-asgard-headers:
+      headers:
+        customRequestHeaders:
+          X-Asgard-User: ""
+          X-Asgard-Email: ""
+          X-Asgard-Name: ""
+          X-Asgard-Groups: ""
+          X-Asgard-Request-Id: ""
+
+    # 3. Edge rate limiting
+    edge-ratelimit:
+      rateLimit:
+        average: 100
+        burst: 200
+
+    # 4. Optional corporate/VPN CIDR allow-list (Traefik v3 IPAllowList)
+    vpn-only:
+      ipAllowList:
+        sourceRange:
+          - "10.0.0.0/8"
+          - "172.16.0.0/12"
+          - "192.168.0.0/16"
+
+    # 5. ForwardAuth gate pointing strictly to Asgard internal-only listener (:8081)
+    asgard-forwardauth:
+      forwardAuth:
+        address: "http://asgard:8081/api/auth/verify"
+        trustForwardHeader: true
+        authResponseHeaders:
+          - "X-Asgard-User"
+          - "X-Asgard-Email"
+          - "X-Asgard-Name"
+          - "X-Asgard-Groups"
+          - "X-Asgard-Request-Id"
+
+    # 6. Default zero-trust middleware chain for protected internal apps
+    internal-zero-trust:
+      chain:
+        middlewares:
+          - security-headers
+          - strip-asgard-headers
+          - edge-ratelimit
+          - asgard-forwardauth
