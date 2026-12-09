@@ -42,6 +42,7 @@ type PrimaryStore interface {
 
 	// Sessions
 	CreateSession(ctx context.Context, s domain.Session) error
+	GetSessionByID(ctx context.Context, sessionID string) (domain.Session, error)
 	GetSessionByTokenHash(ctx context.Context, tokenHash string) (domain.SessionWithUser, error)
 	ListActiveSessions(ctx context.Context, userID string) ([]domain.Session, error)
 	RevokeSession(ctx context.Context, sessionID string, revokedAt time.Time) error

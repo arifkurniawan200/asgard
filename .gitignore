@@ -15,13 +15,14 @@ data/
 
 # Build & test artifacts
 bin/
-dist/
+/dist/
 coverage.out
 *.log
 *.test
 
 # Frontend
-web/dist/
+web/dist/*
+!web/dist/.gitkeep
 web/node_modules/
 
 # TLS / Traefik local state

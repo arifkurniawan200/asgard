@@ -15,10 +15,12 @@ import (
 	"github.com/arifkurniawan200/asgard/internal/adapter/httpserver"
 	"github.com/arifkurniawan200/asgard/internal/adapter/postgres"
 	"github.com/arifkurniawan200/asgard/internal/adapter/s3store"
+	"github.com/arifkurniawan200/asgard/internal/admin"
 	"github.com/arifkurniawan200/asgard/internal/auth"
 	"github.com/arifkurniawan200/asgard/internal/config"
 	"github.com/arifkurniawan200/asgard/internal/observability"
 	"github.com/arifkurniawan200/asgard/internal/port"
+	"github.com/arifkurniawan200/asgard/web"
 )
 
 func main() {
@@ -87,11 +89,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	adminSvc := admin.NewService(pgStore, ephemeralStore, objectStore, authSvc, logger, port.RealClock{})
+
 	publicSrv := &http.Server{
 		Addr: cfg.PublicAddr,
 		Handler: httpserver.NewPublicRouter(httpserver.PublicDeps{
-			Config:      cfg,
-			AuthService: authSvc,
+			Config:       cfg,
+			AuthService:  authSvc,
+			AdminService: adminSvc,
+			SPAFS:        web.DistFS(),
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,

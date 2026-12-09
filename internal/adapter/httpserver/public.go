@@ -5,20 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io/fs"
 	"net/http"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 
+	"github.com/arifkurniawan200/asgard/internal/admin"
 	"github.com/arifkurniawan200/asgard/internal/auth"
 	"github.com/arifkurniawan200/asgard/internal/config"
 	"github.com/arifkurniawan200/asgard/internal/domain"
 )
 
 type PublicDeps struct {
-	Config      config.Config
-	AuthService *auth.Service
+	Config       config.Config
+	AuthService  *auth.Service
+	AdminService *admin.Service
+	SPAFS        fs.FS
 }
 
 type loginPayload struct {
@@ -37,11 +41,9 @@ func NewPublicRouter(deps PublicDeps) http.Handler {
 	r.Get("/api/info", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
 			"service": "asgard",
-			"version": "0.2.0-m2",
+			"version": "0.3.0-m3",
 		})
 	})
-
-	r.Get("/login", handleLoginPage)
 
 	r.Group(func(pr chi.Router) {
 		pr.Use(OriginGuard(deps.Config))
@@ -54,27 +56,89 @@ func NewPublicRouter(deps PublicDeps) http.Handler {
 
 		ar.Get("/api/auth/me", handleMe(deps))
 		ar.With(RequireCSRF).Post("/api/auth/logout", handleLogout(deps))
+
+		// Portal APIs (authenticated end user)
+		ar.Route("/api/portal", func(pr chi.Router) {
+			pr.Use(requireAdminService(deps.AdminService))
+			pr.Get("/apps", handlePortalApps(deps))
+			pr.Get("/apps/{id}/icon", handlePortalAppIcon(deps))
+			pr.Get("/sessions", handlePortalSessions(deps))
+			pr.With(RequireCSRF).Delete("/sessions/{id}", handlePortalRevokeSession(deps))
+			pr.With(RequireCSRF).Post("/password", handlePortalChangePassword(deps))
+		})
+
+		// Admin Console APIs (Superadmin only)
+		ar.Route("/api/admin", func(adm chi.Router) {
+			adm.Use(RequireSuperadmin)
+			adm.Use(requireAdminService(deps.AdminService))
+
+			adm.Get("/users", handleAdminListUsers(deps))
+			adm.With(RequireCSRF).Post("/users", handleAdminCreateUser(deps))
+			adm.With(RequireCSRF).Patch("/users/{id}", handleAdminUpdateUser(deps))
+			adm.With(RequireCSRF).Post("/users/{id}/revoke-sessions", handleAdminRevokeUserSessions(deps))
+
+			adm.Get("/groups", handleAdminListGroups(deps))
+			adm.With(RequireCSRF).Post("/groups", handleAdminCreateGroup(deps))
+			adm.With(RequireCSRF).Patch("/groups/{id}", handleAdminUpdateGroup(deps))
+			adm.With(RequireCSRF).Delete("/groups/{id}", handleAdminDeleteGroup(deps))
+
+			adm.Get("/apps", handleAdminListApps(deps))
+			adm.With(RequireCSRF).Post("/apps", handleAdminCreateApp(deps))
+			adm.With(RequireCSRF).Patch("/apps/{id}", handleAdminUpdateApp(deps))
+			adm.With(RequireCSRF).Delete("/apps/{id}", handleAdminDeleteApp(deps))
+			adm.With(RequireCSRF).Post("/apps/{id}/icon", handleAdminUploadAppIcon(deps))
+			adm.With(RequireCSRF).Delete("/apps/{id}/icon", handleAdminDeleteAppIcon(deps))
+
+			adm.Get("/policies", handleAdminListPolicies(deps))
+			adm.With(RequireCSRF).Post("/policies", handleAdminCreatePolicy(deps))
+			adm.With(RequireCSRF).Patch("/policies/{id}", handleAdminUpdatePolicy(deps))
+			adm.With(RequireCSRF).Delete("/policies/{id}", handleAdminDeletePolicy(deps))
+			adm.With(RequireCSRF).Post("/policies/simulate", handleAdminSimulatePolicy(deps))
+
+			adm.Get("/sessions", handleAdminListSessions(deps))
+			adm.With(RequireCSRF).Delete("/sessions/{id}", handleAdminRevokeSession(deps))
+
+			adm.Get("/audit-logs", handleAdminQueryAuditLogs(deps))
+			adm.With(RequireCSRF).Post("/audit-logs/export", handleAdminExportAuditLogs(deps))
+		})
 	})
 
-	// Temporary M2 portal landing until embedded React SPA arrives in M3.
-	r.With(RequireSession(deps.AuthService)).Get("/portal", func(w http.ResponseWriter, r *http.Request) {
-		cs, _ := SessionFromContext(r.Context())
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprintf(w, `<!doctype html>
+	if !mountSPA(r, deps.SPAFS) {
+		r.Get("/login", handleLoginPage)
+		r.With(RequireSession(deps.AuthService)).Get("/portal", func(w http.ResponseWriter, r *http.Request) {
+			cs, _ := SessionFromContext(r.Context())
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprintf(w, `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>Asgard Portal</title></head>
-<body style="font-family: system-ui, sans-serif; background:#0f172a; color:#f8fafc; margin:0; padding:3rem 1rem;">
-  <main style="max-width:560px; margin:0 auto; background:#1e293b; border:1px solid #334155; border-radius:12px; padding:2rem;">
+<body style="font-family: system-ui, sans-serif; background:#F7F8FA; color:#101828; margin:0; padding:3rem 1rem;">
+  <main style="max-width:560px; margin:0 auto; background:#FFFFFF; border:1px solid #E2E8F0; border-radius:12px; padding:2rem;">
     <h1 style="margin-top:0;">Asgard SSO Authenticated</h1>
     <p>Signed in as <strong>%s</strong> (%s).</p>
-    <p style="color:#94a3b8;">Groups: <code>%s</code></p>
+    <p style="color:#526074;">Groups: <code>%s</code></p>
   </main>
 </body>
 </html>`, html.EscapeString(cs.DisplayName), html.EscapeString(cs.Email), html.EscapeString(strings.Join(cs.Groups, ", ")))
-	})
+		})
+	}
 
 	return r
+}
+
+func requireAdminService(svc *admin.Service) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if svc == nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+					"error":   "service_unavailable",
+					"message": "admin service not initialized",
+				})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 func handleLogin(deps PublicDeps) http.HandlerFunc {

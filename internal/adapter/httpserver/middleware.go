@@ -131,6 +131,27 @@ func RequireSession(authSvc *auth.Service) func(http.Handler) http.Handler {
 	}
 }
 
+func RequireSuperadmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cs, ok := SessionFromContext(r.Context())
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{
+				"error":   "unauthenticated",
+				"message": "valid session required",
+			})
+			return
+		}
+		if !cs.IsSuperadmin {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error":   "forbidden",
+				"message": "superadmin privileges required",
+			})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func isMutatingMethod(method string) bool {
 	switch method {
 	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:

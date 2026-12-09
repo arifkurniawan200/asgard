@@ -1,4 +1,13 @@
-.PHONY: test vet build compose-config up down
+.PHONY: web-install web-typecheck web-build test vet build compose-config up down
+
+web-install:
+	cd web && npm install
+
+web-typecheck:
+	cd web && npm run typecheck
+
+web-build:
+	cd web && npm run build
 
 test:
 	go test -race -v ./...
@@ -6,7 +15,7 @@ test:
 vet:
 	go vet ./...
 
-build:
+build: web-build
 	CGO_ENABLED=0 go build -trimpath -o bin/asgard ./cmd/asgard
 
 compose-config:

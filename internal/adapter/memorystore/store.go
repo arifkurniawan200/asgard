@@ -452,6 +452,19 @@ func (s *Store) GetSessionByTokenHash(_ context.Context, tokenHash string) (doma
 	return domain.SessionWithUser{}, domain.ErrNotFound
 }
 
+func (s *Store) GetSessionByID(_ context.Context, sessionID string) (domain.Session, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.ForceErr != nil {
+		return domain.Session{}, s.ForceErr
+	}
+	sess, ok := s.sessions[sessionID]
+	if !ok {
+		return domain.Session{}, domain.ErrNotFound
+	}
+	return sess, nil
+}
+
 func (s *Store) ListActiveSessions(_ context.Context, userID string) ([]domain.Session, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

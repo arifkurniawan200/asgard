@@ -433,6 +433,21 @@ WHERE s.token_hash = $1`
 	return res, nil
 }
 
+func (s *Store) GetSessionByID(ctx context.Context, sessionID string) (domain.Session, error) {
+	const q = `
+SELECT id::text, user_id::text, token_hash, ip_address, user_agent, expires_at, revoked_at, last_seen_at, created_at
+FROM sessions WHERE id = $1`
+	var sess domain.Session
+	err := s.pool.QueryRow(ctx, q, sessionID).Scan(
+		&sess.ID, &sess.UserID, &sess.TokenHash, &sess.IPAddress, &sess.UserAgent,
+		&sess.ExpiresAt, &sess.RevokedAt, &sess.LastSeenAt, &sess.CreatedAt,
+	)
+	if err != nil {
+		return domain.Session{}, mapPGError(err)
+	}
+	return sess, nil
+}
+
 func (s *Store) ListActiveSessions(ctx context.Context, userID string) ([]domain.Session, error) {
 	var rows pgx.Rows
 	var err error
