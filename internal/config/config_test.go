@@ -42,14 +42,18 @@ func TestLoadFromEnv_ValidSQLite(t *testing.T) {
 	if !cfg.S3ForcePathStyle {
 		t.Fatalf("expected S3ForcePathStyle default true")
 	}
+	if cfg.SeedDemo {
+		t.Fatalf("expected SeedDemo default false")
+	}
 }
 
 func TestLoadFromEnv_ValidRedisAndMemoryStorage(t *testing.T) {
 	env := map[string]string{
-		"DATABASE_URL":   "postgresql://user:pass@localhost:5432/asgard",
-		"CACHE_DRIVER":   "redis",
-		"REDIS_URL":      "redis://localhost:6379/0",
-		"STORAGE_DRIVER": "memory",
+		"DATABASE_URL":     "postgresql://user:pass@localhost:5432/asgard",
+		"CACHE_DRIVER":     "redis",
+		"REDIS_URL":        "redis://localhost:6379/0",
+		"STORAGE_DRIVER":   "memory",
+		"ASGARD_SEED_DEMO": "true",
 	}
 	cfg, err := LoadFromEnv(mapLookup(env))
 	if err != nil {
@@ -60,6 +64,9 @@ func TestLoadFromEnv_ValidRedisAndMemoryStorage(t *testing.T) {
 	}
 	if cfg.StorageDriver != StorageDriverMemory {
 		t.Fatalf("expected memory storage driver, got %q", cfg.StorageDriver)
+	}
+	if !cfg.SeedDemo {
+		t.Fatalf("expected SeedDemo true when ASGARD_SEED_DEMO=true")
 	}
 }
 

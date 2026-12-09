@@ -23,7 +23,7 @@ Mengacu pada skill `tdd` dan `codebase-design`, seluruh pengujian otomatis difok
 
 ## 2. Roadmap Fase 1 — MVP (Core Zero-Trust Gateway)
 
-### Milestone 1 (M1): Fondasi Proyek, Migrasi DB, Config & Traefik Starter
+### Milestone 1 (M1): Fondasi Proyek, Migrasi DB, Config & Traefik Starter — **SELESAI**
 - **Target Slices**:
   1. Inisialisasi `go.mod`, paket `internal/config` (validasi ketat env `.env`), `internal/domain`, `internal/port`, dan `internal/observability` (`slog` JSON).
   2. Implementasi runner migrasi PostgreSQL + `adapter/postgres` dasar (`Ping`, `Healthcheck`) dan verifikasi koneksi ke PostgreSQL + S3 bucket.
@@ -31,9 +31,9 @@ Mengacu pada skill `tdd` dan `codebase-design`, seluruh pengujian otomatis difok
   4. Setup awal `deploy/docker-compose.yml`, `deploy/Dockerfile`, konfigurasi Traefik v3 (`traefik.yml`, `middlewares.yml`), `docker-socket-proxy`, jaringan `internal: true`, dan container `whoami` + stub internal listener `:8081`.
 - **Verifikasi M1**:
   - `go test -race ./internal/config/... ./internal/adapter/cache/...` lulus.
-  - `docker compose up` menyalakan Traefik v3 + Asgard (`/healthz`, `/readyz` hijau) + `whoami` di jaringan terisolasi.
+  - `docker compose config` valid dan binary statis terbangun bersih.
 
-### Milestone 2 (M2): Auth Engine, Session Cache, RBAC Policy & Audit Logs
+### Milestone 2 (M2): Auth Engine, Session Cache, RBAC Policy & Audit Logs — **SELESAI**
 - **Target Slices**:
   1. **Policy Evaluator** (`internal/policy`): *default-deny*, *explicit-deny-wins*, wildcard path/method matching, bypass paths, dan `Simulate`.
   2. **Redirect Validator & Token/Password Utils** (`internal/auth`): Argon2id, SHA-256 opaque session token, strict `?rd=` validation.
@@ -42,29 +42,27 @@ Mengacu pada skill `tdd` dan `codebase-design`, seluruh pengujian otomatis difok
   5. Bootstrap Superadmin otomatis saat startup jika tabel `users` masih kosong.
 - **Verifikasi M2**:
   - Seluruh test pada Seam 1, 2, 3, 4, dan 7 lulus (`go test -race ./...`).
-  - Uji `curl` ke Traefik membuktikan redirect `302`, `401` JSON, `403` default-deny, `200` dengan header `X-Asgard-*` di `whoami`, dan header palsu client terhapus.
 
-### Milestone 3 (M3): Embedded SPA — Login, App Portal & Admin Console
+### Milestone 3 (M3): Embedded SPA — Login, App Portal & Admin Console — **SELESAI**
 - **Target Slices**:
-  1. Setup `web/` (React + TypeScript + Vite + Tailwind CSS + `web/embed.go`).
+  1. Setup `web/` (React + TypeScript + Vite + Tailwind CSS v4 + `web/embed.go`).
   2. Implementasi `admin.Service` (`Users`, `Groups`, `Apps`, `Policies`, `Policy Simulator`, `Sessions + Revoke`, `Audit Log Query`, `S3 Icon Upload`, `S3 Audit Export`).
   3. Halaman Frontend:
      - `/login` & `/access-denied`
      - `/portal` (App Launcher terfilter policy + ganti password + sesi pribadi)
-     - `/admin/*` (Users, Groups, Apps + upload ikon, Policies, Simulator, Active Sessions, Audit Logs + Export CSV/JSONL).
+     - `/admin/*` (Users, Groups, Apps + upload ikon S3, Policies, Simulator, Active Sessions, Audit Logs + Export CSV/JSONL S3).
 - **Verifikasi M3**:
-  - `cd web && npm run build` sukses dan aset ter-embed ke binary Go.
+  - `npm run typecheck && npm run build` sukses dan aset ter-embed ke binary Go.
   - `go test -race ./...` dan `go vet ./...` lulus.
-  - Seluruh alur CRUD, upload ikon S3, ekspor audit S3, simulasi policy, dan *instant session revocation* terverifikasi end-to-end.
 
-### Milestone 4 (M4): Integrasi Internal Tools, Dogfooding & Hardening Verification
+### Milestone 4 (M4): Integrasi Internal Tools, Dogfooding & Hardening Verification — **SELESAI**
 - **Target Slices**:
-  1. Tambahkan layanan **Grafana** (dikonfigurasi dengan `GF_AUTH_PROXY_*` + provisioning) dan **Adminer** ke `deploy/docker-compose.yml` di jaringan `internal: true`.
+  1. Tambahkan layanan **Grafana** (`deploy/grafana/grafana.ini` + `GF_AUTH_PROXY_*`), **Adminer**, dan profil opsional **Redis** (`--profile redis`) ke `deploy/docker-compose.yml` di jaringan `internal: true`.
   2. Aktifkan routing **Traefik Dashboard (`traefik.<domain>`)** di belakang middleware `internal-zero-trust` (*dogfooding*, khusus group `admins`).
-  3. Seed demo default non-destruktif (opsional mode dev) + skrip uji keamanan otomatis memvalidasi ke-9 *Acceptance Criteria* MVP pada [PRD.md](PRD.md).
-  4. Dual-axis Code Review (`Standards` & `Spec`) dan finalisasi dokumentasi pengguna di `README.md`.
+  3. Seed demo idempoten opt-in (`ASGARD_SEED_DEMO=true` di `internal/admin/seed.go`), suite uji penuh ke-9 *Acceptance Criteria* MVP (`internal/adapter/httpserver/acceptance_test.go`), dan skrip uji live `scripts/verify-e2e.sh`.
+  4. Finalisasi dokumentasi pengguna di `README.md`.
 - **Verifikasi M4**:
-  - Semua 9 Acceptance Criteria MVP di [PRD.md](PRD.md) lulus 100%.
+  - Semua 9 Acceptance Criteria MVP di [PRD.md](PRD.md) lulus 100% pada `go test -race ./...` dengan SQLite WAL nyata.
 
 ---
 

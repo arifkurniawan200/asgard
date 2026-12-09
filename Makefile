@@ -1,4 +1,4 @@
-.PHONY: web-install web-typecheck web-build test vet build compose-config up down
+.PHONY: web-install web-typecheck web-build test vet build compose-config up down verify-e2e
 
 web-install:
 	cd web && npm install
@@ -20,9 +20,13 @@ build: web-build
 
 compose-config:
 	docker compose -f deploy/docker-compose.yml config --quiet
+	docker compose -f deploy/docker-compose.yml --profile redis config --quiet
 
 up:
 	docker compose -f deploy/docker-compose.yml up -d --build
 
 down:
 	docker compose -f deploy/docker-compose.yml down
+
+verify-e2e:
+	./scripts/verify-e2e.sh

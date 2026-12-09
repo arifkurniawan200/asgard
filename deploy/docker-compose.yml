@@ -34,6 +34,14 @@ services:
       - edge
       - internal
       - socket_proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=asgard_internal"
+      - "traefik.http.routers.traefik-dashboard.rule=Host(`traefik.${ASGARD_BASE_DOMAIN:-asgard.localhost}`)"
+      - "traefik.http.routers.traefik-dashboard.entrypoints=websecure"
+      - "traefik.http.routers.traefik-dashboard.tls=true"
+      - "traefik.http.routers.traefik-dashboard.service=api@internal"
+      - "traefik.http.routers.traefik-dashboard.middlewares=internal-zero-trust@file"
 
   asgard:
     build:
@@ -80,6 +88,57 @@ services:
       - "traefik.http.routers.whoami.middlewares=internal-zero-trust@file"
       - "traefik.http.services.whoami.loadbalancer.server.port=80"
 
+  grafana:
+    image: grafana/grafana:11.5.2
+    restart: unless-stopped
+    environment:
+      GF_SERVER_ROOT_URL: "https://grafana.${ASGARD_BASE_DOMAIN:-asgard.localhost}"
+      GF_AUTH_PROXY_ENABLED: "true"
+      GF_AUTH_PROXY_HEADER_NAME: "X-Asgard-Email"
+      GF_AUTH_PROXY_HEADER_PROPERTY: "email"
+      GF_AUTH_PROXY_HEADERS: "Name:X-Asgard-Name Username:X-Asgard-User"
+      GF_AUTH_PROXY_AUTO_SIGN_UP: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_USERS_AUTO_ASSIGN_ORG_ROLE: "Editor"
+    volumes:
+      - ./grafana/grafana.ini:/etc/grafana/grafana.ini:ro
+      - grafana_data:/var/lib/grafana
+    networks:
+      - internal
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=asgard_internal"
+      - "traefik.http.routers.grafana.rule=Host(`grafana.${ASGARD_BASE_DOMAIN:-asgard.localhost}`)"
+      - "traefik.http.routers.grafana.entrypoints=websecure"
+      - "traefik.http.routers.grafana.tls=true"
+      - "traefik.http.routers.grafana.middlewares=internal-zero-trust@file"
+      - "traefik.http.services.grafana.loadbalancer.server.port=3000"
+
+  adminer:
+    image: adminer:4
+    restart: unless-stopped
+    environment:
+      ADMINER_DESIGN: "pepa-linha-dark"
+    networks:
+      - internal
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=asgard_internal"
+      - "traefik.http.routers.adminer.rule=Host(`adminer.${ASGARD_BASE_DOMAIN:-asgard.localhost}`)"
+      - "traefik.http.routers.adminer.entrypoints=websecure"
+      - "traefik.http.routers.adminer.tls=true"
+      - "traefik.http.routers.adminer.middlewares=internal-zero-trust@file"
+      - "traefik.http.services.adminer.loadbalancer.server.port=8080"
+
+  redis:
+    image: redis:7-alpine
+    profiles: ["redis"]
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks:
+      - internal
+
 networks:
   edge:
     driver: bridge
@@ -93,3 +152,4 @@ networks:
 
 volumes:
   asgard_cache:
+  grafana_data:

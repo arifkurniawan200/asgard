@@ -90,6 +90,13 @@ func main() {
 	}
 
 	adminSvc := admin.NewService(pgStore, ephemeralStore, objectStore, authSvc, logger, port.RealClock{})
+	if cfg.SeedDemo {
+		if err := adminSvc.SeedDemoData(bootCtx, cfg.BaseDomain); err != nil {
+			logger.Error("failed seeding demo data", "error", err)
+			os.Exit(1)
+		}
+		logger.Info("demo seed verified", "base_domain", cfg.BaseDomain)
+	}
 
 	publicSrv := &http.Server{
 		Addr: cfg.PublicAddr,

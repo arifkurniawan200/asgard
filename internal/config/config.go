@@ -46,6 +46,7 @@ type Config struct {
 
 	BootstrapAdminEmail    string
 	BootstrapAdminPassword string
+	SeedDemo               bool
 }
 
 func Load() (Config, error) {
@@ -121,6 +122,7 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 
 		BootstrapAdminEmail:    strings.ToLower(getString("ASGARD_BOOTSTRAP_ADMIN_EMAIL", "")),
 		BootstrapAdminPassword: getString("ASGARD_BOOTSTRAP_ADMIN_PASSWORD", ""),
+		SeedDemo:               parseBool("ASGARD_SEED_DEMO", false),
 	}
 
 	if cfg.BaseDomain == "" {
