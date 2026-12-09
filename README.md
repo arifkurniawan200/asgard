@@ -8,6 +8,8 @@
 
 ## Ringkasan Arsitektur
 
+![Ilustrasi Arsitektur Sistem Asgard](docs/assets/asgard-architecture.jpg)
+
 - **Edge Proxy**: **Traefik v3** melakukan terminasi HTTPS, penghapusan header spoofing (`X-Asgard-*`), *rate-limiting*, dan memanggil `ForwardAuth` ke listener internal Asgard (`:8081/api/auth/verify`).
 - **Backend & Embedded UI**: Single static binary **Go (`chi/v5`)** yang menyematkan **React + TypeScript + Vite + Tailwind CSS v4** via `embed.FS`.
 - **Database Sumber Kebenaran**: **PostgreSQL** (`pgx/v5`, `sslmode=require`, migrasi `0001_init.sql` & `0002_phase2.sql`) untuk `users`, `groups`, `apps`, `policies`, `sessions`, `audit_logs`, `user_recovery_codes`, `oidc_providers`, `oidc_identities`, dan `service_tokens`.
