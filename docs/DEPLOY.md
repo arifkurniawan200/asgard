@@ -12,30 +12,26 @@ Menjalankan **semua komponen sekaligus** (`Traefik v3`, `docker-socket-proxy`, `
 1. Buat VM Ubuntu 22.04/24.04 gratis:
    - **Oracle Cloud (OCI) Always Free**: Pilih shape **VM.Standard.A1.Flex** (ARM64, hingga 4 OCPU & 24 GB RAM gratis) atau **VM.Standard.E2.1.Micro**.
    - **Google Cloud**: Pilih `e2-micro` (region `us-west1` / `us-central1` / `us-east1`).
-2. Buka port **80 (HTTP)** dan **443 (HTTPS)** pada *Security List / Firewall* VM.
-3. Arahkan DNS record tipe `A` (atau wildcard `*.asgard.domainanda.com`) ke **IP Publik VM**:
-   - `auth.asgard.domainanda.com`
-   - `traefik.asgard.domainanda.com`
-   - `whoami.asgard.domainanda.com`
-   - `grafana.asgard.domainanda.com`
-   - `adminer.asgard.domainanda.com`
+2. Buka port **80 (HTTP)** dan **443 (HTTPS)** pada *Security List / Firewall* Cloud Anda. *(Catatan: pada Ubuntu OCI, rule `iptables` bawaan memblokir port 80/443 — skrip `bootstrap-vps.sh` otomatis membukanya untuk Anda).*
+3. Arahkan DNS record tipe `A` (atau wildcard `*.asgard.domainanda.com`) ke **IP Publik VM** (`auth.`, `traefik.`, `whoami.`, `grafana.`, `adminer.`).
+   - *Belum punya domain?* Bisa langsung pakai DNS gratis seperti `<IP_VM>.sslip.io` (mis. `auth.<IP_VM>.sslip.io`) untuk Let's Encrypt HTTPS!
 
-### Langkah 2 — Jalankan 1 Perintah Deploy di VM
+### Langkah 2 — Deploy Otomatis (Pilih Salah Satu Cara)
+**Cara A — Jalankan Wizard Interaktif dari Laptop/Terminal Lokal:**
 ```bash
-# Install Docker & Docker Compose v2 bila belum ada:
-curl -fsSL https://get.docker.com | sh
-sudo usermod -aG docker "$USER" && newgrp docker
-
-# Clone repo, siapkan .env berisi DATABASE_URL & kredensial S3 Anda:
-git clone https://github.com/arifkurniawan200/asgard.git
-cd asgard
-cp .env.example .env
-nano .env   # Isi DATABASE_URL dan S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY
-
-# Jalankan deploy otomatis (membuat ASGARD_ENCRYPTION_KEY, pull/build, Let's Encrypt HTTPS):
-./scripts/deploy.sh --mode prod --domain asgard.domainanda.com --email admin@domainanda.com
+./scripts/wizard-vps.sh
 ```
-Selesai! Akses portal di `https://auth.asgard.domainanda.com`. Password bootstrap admin otomatis tersimpan aman di `.env` (`ASGARD_BOOTSTRAP_ADMIN_PASSWORD`).
+Wizard ini akan memandu Anda langkah demi langkah (OCI/GCP → DNS → `.env` aman → otomatis `scp` `.env` & deploy ke VPS lewat SSH).
+
+**Cara B — Jalankan 1 Perintah Langsung di Dalam VM Ubuntu:**
+```bash
+# 1. Buat /opt/asgard/.env berisi DATABASE_URL dan S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY Anda
+# 2. Jalankan bootstrapper otomatis:
+curl -fsSL https://raw.githubusercontent.com/arifkurniawan200/asgard/main/scripts/bootstrap-vps.sh | sudo bash -s -- \
+  --domain asgard.domainanda.com \
+  --email admin@domainanda.com
+```
+Selesai! Akses portal di `https://auth.asgard.domainanda.com`. Password bootstrap admin otomatis tersimpan aman di `/opt/asgard/.env` (`ASGARD_BOOTSTRAP_ADMIN_PASSWORD`).
 
 ---
 
