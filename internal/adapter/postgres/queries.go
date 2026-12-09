@@ -425,8 +425,10 @@ WHERE s.token_hash = $1`
 		return domain.SessionWithUser{}, err
 	}
 	res.Groups = make([]string, 0, len(groups))
+	res.GroupIDs = make([]string, 0, len(groups))
 	for _, g := range groups {
 		res.Groups = append(res.Groups, g.Name)
+		res.GroupIDs = append(res.GroupIDs, g.ID)
 	}
 	return res, nil
 }

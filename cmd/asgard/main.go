@@ -15,6 +15,7 @@ import (
 	"github.com/arifkurniawan200/asgard/internal/adapter/httpserver"
 	"github.com/arifkurniawan200/asgard/internal/adapter/postgres"
 	"github.com/arifkurniawan200/asgard/internal/adapter/s3store"
+	"github.com/arifkurniawan200/asgard/internal/auth"
 	"github.com/arifkurniawan200/asgard/internal/config"
 	"github.com/arifkurniawan200/asgard/internal/observability"
 	"github.com/arifkurniawan200/asgard/internal/port"
@@ -80,9 +81,18 @@ func main() {
 	}
 	logger.Info("object store initialized", "driver", cfg.StorageDriver)
 
+	authSvc := auth.NewService(pgStore, ephemeralStore, cfg, logger, port.RealClock{})
+	if err := authSvc.BootstrapSuperadmin(bootCtx, cfg.BootstrapAdminEmail, cfg.BootstrapAdminPassword); err != nil {
+		logger.Error("failed bootstrap superadmin check", "error", err)
+		os.Exit(1)
+	}
+
 	publicSrv := &http.Server{
-		Addr:              cfg.PublicAddr,
-		Handler:           httpserver.NewPublicRouter(httpserver.PublicDeps{}),
+		Addr: cfg.PublicAddr,
+		Handler: httpserver.NewPublicRouter(httpserver.PublicDeps{
+			Config:      cfg,
+			AuthService: authSvc,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -96,6 +106,7 @@ func main() {
 			Primary:     pgStore,
 			Cache:       ephemeralStore,
 			ObjectStore: objectStore,
+			AuthService: authSvc,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,

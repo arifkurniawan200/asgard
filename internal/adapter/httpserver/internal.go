@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
+
+	"github.com/arifkurniawan200/asgard/internal/auth"
 )
 
 type Pinger interface {
@@ -21,6 +24,7 @@ type InternalDeps struct {
 	Primary       Pinger
 	Cache         Pinger
 	ObjectStore   Pinger
+	AuthService   *auth.Service
 	VerifyHandler http.HandlerFunc
 }
 
@@ -29,6 +33,7 @@ type InternalDeps struct {
 func NewInternalRouter(deps InternalDeps) http.Handler {
 	r := chi.NewRouter()
 	r.Use(chimw.Recoverer)
+	r.Use(RequestIDMiddleware)
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
@@ -73,19 +78,117 @@ func NewInternalRouter(deps InternalDeps) http.Handler {
 		})
 	})
 
-	verifyFn := deps.VerifyHandler
-	if verifyFn == nil {
-		verifyFn = defaultM1FailClosedVerify(deps.AuthHost)
+	var verifyFn http.HandlerFunc
+	switch {
+	case deps.VerifyHandler != nil:
+		verifyFn = deps.VerifyHandler
+	case deps.AuthService != nil:
+		verifyFn = forwardAuthHandler(deps.AuthService)
+	default:
+		verifyFn = defaultFailClosedVerify(deps.AuthHost)
 	}
 	r.HandleFunc("/api/auth/verify", verifyFn)
 
 	return r
 }
 
-func defaultM1FailClosedVerify(authHost string) http.HandlerFunc {
+func forwardAuthHandler(authSvc *auth.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		reqID := RequestIDFromContext(r.Context())
+		forwardedHost := r.Header.Get("X-Forwarded-Host")
+		if forwardedHost == "" {
+			forwardedHost = r.Host
+		}
+		forwardedURI := r.Header.Get("X-Forwarded-Uri")
+		if forwardedURI == "" {
+			forwardedURI = r.URL.RequestURI()
+		}
+		forwardedMethod := r.Header.Get("X-Forwarded-Method")
+		if forwardedMethod == "" {
+			forwardedMethod = r.Method
+		}
+
+		res := authSvc.VerifyForwardAuth(r.Context(), auth.VerifyRequest{
+			ForwardedHost:   forwardedHost,
+			ForwardedURI:    forwardedURI,
+			ForwardedMethod: forwardedMethod,
+			ForwardedProto:  r.Header.Get("X-Forwarded-Proto"),
+			ClientIP:        extractClientIP(r),
+			UserAgent:       r.Header.Get("User-Agent"),
+			Accept:          r.Header.Get("Accept"),
+			RequestedWith:   r.Header.Get("X-Requested-With"),
+			RawSessionToken: readCookie(r, SessionCookieName),
+			RequestID:       reqID,
+		})
+
+		switch res.StatusCode {
+		case http.StatusOK:
+			if res.Headers != nil {
+				if res.Headers.User != "" {
+					w.Header().Set("X-Asgard-User", res.Headers.User)
+				}
+				if res.Headers.Email != "" {
+					w.Header().Set("X-Asgard-Email", res.Headers.Email)
+				}
+				if res.Headers.Name != "" {
+					w.Header().Set("X-Asgard-Name", res.Headers.Name)
+				}
+				if res.Headers.Groups != "" {
+					w.Header().Set("X-Asgard-Groups", res.Headers.Groups)
+				}
+				if res.Headers.RequestID != "" {
+					w.Header().Set("X-Asgard-Request-Id", res.Headers.RequestID)
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+
+		case http.StatusFound:
+			http.Redirect(w, r, res.RedirectLocation, http.StatusFound)
+
+		case http.StatusUnauthorized:
+			writeJSON(w, http.StatusUnauthorized, map[string]string{
+				"error":      "unauthenticated",
+				"message":    "authentication required",
+				"request_id": res.RequestID,
+			})
+
+		case http.StatusForbidden:
+			if auth.IsBrowserRequest(r.Header.Get("Accept"), r.Header.Get("X-Requested-With")) {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = fmt.Fprintf(w, `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>403 Access Denied — Asgard</title></head>
+<body style="font-family: system-ui, sans-serif; background:#0f172a; color:#f8fafc; margin:0; padding:3rem 1rem;">
+  <main style="max-width:520px; margin:0 auto; background:#1e293b; border:1px solid #334155; border-radius:12px; padding:2rem;">
+    <h1 style="margin-top:0; color:#f87171;">Access Denied (403)</h1>
+    <p>You do not have permission to access <strong>%s</strong>.</p>
+    <p style="color:#94a3b8; font-size:0.9rem;">Reason: <code>%s</code><br>Request ID: <code>%s</code></p>
+  </main>
+</body>
+</html>`, html.EscapeString(forwardedHost), html.EscapeString(res.Reason), html.EscapeString(res.RequestID))
+				return
+			}
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error":      "forbidden",
+				"reason":     res.Reason,
+				"request_id": res.RequestID,
+			})
+
+		default:
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"error":      "service_unavailable",
+				"reason":     res.Reason,
+				"request_id": res.RequestID,
+			})
+		}
+	}
+}
+
+func defaultFailClosedVerify(authHost string) http.HandlerFunc {
 	loginURL := fmt.Sprintf("https://%s/login", strings.TrimSpace(authHost))
 	return func(w http.ResponseWriter, r *http.Request) {
-		if isBrowserNavigation(r) {
+		if auth.IsBrowserRequest(r.Header.Get("Accept"), r.Header.Get("X-Requested-With")) {
 			http.Redirect(w, r, loginURL, http.StatusFound)
 			return
 		}
@@ -94,14 +197,6 @@ func defaultM1FailClosedVerify(authHost string) http.HandlerFunc {
 			"message": "authentication required",
 		})
 	}
-}
-
-func isBrowserNavigation(r *http.Request) bool {
-	if strings.EqualFold(r.Header.Get("X-Requested-With"), "XMLHttpRequest") {
-		return false
-	}
-	accept := strings.ToLower(r.Header.Get("Accept"))
-	return strings.Contains(accept, "text/html")
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

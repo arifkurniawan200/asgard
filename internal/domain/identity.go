@@ -37,11 +37,12 @@ type Session struct {
 	CreatedAt  time.Time  `json:"created_at"`
 }
 
-// SessionWithUser bundles a Session with its owner User and Group names.
+// SessionWithUser bundles a Session with its owner User, Group names, and Group IDs.
 type SessionWithUser struct {
-	Session Session  `json:"session"`
-	User    User     `json:"user"`
-	Groups  []string `json:"groups"`
+	Session  Session  `json:"session"`
+	User     User     `json:"user"`
+	Groups   []string `json:"groups"`
+	GroupIDs []string `json:"group_ids"`
 }
 
 // CachedSession is the fast-path session projection stored in EphemeralStore.
