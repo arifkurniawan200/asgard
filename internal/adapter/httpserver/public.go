@@ -38,6 +38,12 @@ func NewPublicRouter(deps PublicDeps) http.Handler {
 	r.Use(chimw.Recoverer)
 	r.Use(RequestIDMiddleware)
 
+	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status": "ok",
+		})
+	})
+
 	r.Get("/api/info", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
 			"service": "asgard",

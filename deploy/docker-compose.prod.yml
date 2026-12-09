@@ -1,0 +1,39 @@
+# Production Docker Compose overlay enabling:
+# - Prebuilt multi-arch GHCR image (works on Oracle Cloud ARM64 & x86_64)
+# - Automatic Let's Encrypt HTTPS certificates via Traefik ACME resolver
+#
+# Usage:
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.prod.yml up -d
+services:
+  traefik:
+    environment:
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_EMAIL: "${ACME_EMAIL:-admin@asgard.localhost}"
+    volumes:
+      - ./traefik/traefik.prod.yml:/etc/traefik/traefik.yml:ro
+      - ./traefik/dynamic:/etc/traefik/dynamic:ro
+      - traefik_acme:/letsencrypt
+    labels:
+      - "traefik.http.routers.traefik-dashboard.tls.certresolver=letsencrypt"
+
+  asgard:
+    image: "ghcr.io/${GHCR_OWNER:-arifkurniawan200}/asgard:${ASGARD_IMAGE_TAG:-latest}"
+    pull_policy: always
+    environment:
+      ASGARD_ENV: "production"
+    labels:
+      - "traefik.http.routers.asgard.tls.certresolver=letsencrypt"
+
+  whoami:
+    labels:
+      - "traefik.http.routers.whoami.tls.certresolver=letsencrypt"
+
+  grafana:
+    labels:
+      - "traefik.http.routers.grafana.tls.certresolver=letsencrypt"
+
+  adminer:
+    labels:
+      - "traefik.http.routers.adminer.tls.certresolver=letsencrypt"
+
+volumes:
+  traefik_acme:

@@ -1,0 +1,15 @@
+# Optional Cloudflare Tunnel overlay for zero-open-port / homelab / NAT deployments.
+# Usage:
+#   CLOUDFLARE_TUNNEL_TOKEN=... docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tunnel.yml up -d --build
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:2025.2.1
+    restart: unless-stopped
+    depends_on:
+      - traefik
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:?Set CLOUDFLARE_TUNNEL_TOKEN in .env}"
+    networks:
+      - edge
+      - egress

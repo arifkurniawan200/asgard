@@ -96,12 +96,32 @@ func LoadFromEnv(lookup func(string) (string, bool)) (Config, error) {
 		return d
 	}
 
+	publicAddr, hasPublicAddr := lookup("ASGARD_PUBLIC_ADDR")
+	publicAddr = strings.TrimSpace(publicAddr)
+	if !hasPublicAddr || publicAddr == "" {
+		if port := strings.TrimSpace(getString("PORT", "")); port != "" {
+			publicAddr = ":" + strings.TrimPrefix(port, ":")
+		} else {
+			publicAddr = ":8080"
+		}
+	}
+
+	internalAddr, hasInternalAddr := lookup("ASGARD_INTERNAL_ADDR")
+	internalAddr = strings.TrimSpace(internalAddr)
+	if !hasInternalAddr || internalAddr == "" {
+		if publicAddr == ":8081" {
+			internalAddr = ":18081"
+		} else {
+			internalAddr = ":8081"
+		}
+	}
+
 	cfg := Config{
 		Env:            strings.ToLower(getString("ASGARD_ENV", "development")),
 		BaseDomain:     strings.ToLower(getString("ASGARD_BASE_DOMAIN", "asgard.localhost")),
 		AuthHost:       strings.ToLower(getString("ASGARD_AUTH_HOST", "auth.asgard.localhost")),
-		PublicAddr:     getString("ASGARD_PUBLIC_ADDR", ":8080"),
-		InternalAddr:   getString("ASGARD_INTERNAL_ADDR", ":8081"),
+		PublicAddr:     publicAddr,
+		InternalAddr:   internalAddr,
 		CookieSecure:   parseBool("ASGARD_COOKIE_SECURE", true),
 		SessionTTL:     parsePositiveDuration("ASGARD_SESSION_TTL", 24*time.Hour),
 		SessionIdleTTL: parsePositiveDuration("ASGARD_SESSION_IDLE_TTL", 8*time.Hour),

@@ -196,3 +196,34 @@ func TestLoadFromEnv_EncryptionKeyFormats(t *testing.T) {
 		t.Fatalf("expected empty ASGARD_ENCRYPTION_KEY allowed in development, got: %v", err)
 	}
 }
+
+func TestLoadFromEnv_PORTFallback(t *testing.T) {
+	env := baseValidEnv()
+	env["PORT"] = "10000"
+	cfg, err := LoadFromEnv(mapLookup(env))
+	if err != nil {
+		t.Fatalf("unexpected error with PORT=10000: %v", err)
+	}
+	if cfg.PublicAddr != ":10000" {
+		t.Fatalf("expected PublicAddr :10000 from PORT, got %q", cfg.PublicAddr)
+	}
+
+	env["ASGARD_PUBLIC_ADDR"] = ":9090"
+	cfg2, err := LoadFromEnv(mapLookup(env))
+	if err != nil {
+		t.Fatalf("unexpected error with explicit ASGARD_PUBLIC_ADDR: %v", err)
+	}
+	if cfg2.PublicAddr != ":9090" {
+		t.Fatalf("expected explicit ASGARD_PUBLIC_ADDR :9090 to win over PORT, got %q", cfg2.PublicAddr)
+	}
+
+	env3 := baseValidEnv()
+	env3["PORT"] = "8081"
+	cfg3, err := LoadFromEnv(mapLookup(env3))
+	if err != nil {
+		t.Fatalf("unexpected error when PORT=8081: %v", err)
+	}
+	if cfg3.PublicAddr != ":8081" || cfg3.InternalAddr != ":18081" {
+		t.Fatalf("expected collision avoidance (:8081 / :18081), got %q / %q", cfg3.PublicAddr, cfg3.InternalAddr)
+	}
+}

@@ -91,6 +91,7 @@ make verify-e2e
 | :--- | :--- |
 | [docs/PRD.md](docs/PRD.md) | Product Requirements Document: visi, persona, daftar fitur Fase 1–3, kontrak API/header, NFR, dan Acceptance Criteria MVP. |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Cetak biru sistem & kode: topologi Docker Compose, struktur direktori Go + React, interface `port.*`, strategi cache/invalidasi, skema DDL Postgres & SQLite, dan threat model. |
+| [docs/DEPLOY.md](docs/DEPLOY.md) | Panduan deploy gratis 1-perintah (Oracle Cloud Always Free / GCP `e2-micro` + Let's Encrypt, Cloudflare Tunnel, Render/Koyeb) memakai [`scripts/deploy.sh`](scripts/deploy.sh). |
 | [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md) | Pembagian milestone implementasi (M1–M5), tabel **TDD Seams**, serta status verifikasi. |
 | [docs/SKILLS_AND_WORKFLOW.md](docs/SKILLS_AND_WORKFLOW.md) | Daftar *engineering skills* yang dipakai, konvensi proyek, alur kerja Red-Green TDD, dan aturan higiene secret. |
 | [GLOSSARY.md](GLOSSARY.md) | Bahasa domain kanonik (*ubiquitous language*) untuk Asgard. |
