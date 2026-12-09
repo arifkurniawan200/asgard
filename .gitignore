@@ -1,0 +1,36 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# SQLite local ephemeral cache & runtime data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+data/
+
+# Build & test artifacts
+bin/
+dist/
+coverage.out
+*.log
+*.test
+
+# Frontend
+web/dist/
+web/node_modules/
+
+# TLS / Traefik local state
+deploy/traefik/certs/*.key
+deploy/traefik/certs/*.pem
+deploy/traefik/acme.json
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
